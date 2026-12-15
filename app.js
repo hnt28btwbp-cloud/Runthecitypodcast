@@ -60,7 +60,21 @@ async function homeView() {
   document.getElementById('out').onclick = () => sb.auth.signOut();
 }
 
+function loadLeaflet() {
+  if (window.L) return Promise.resolve();
+  return new Promise((ok, fail) => {
+    const css = document.createElement('link');
+    css.rel = 'stylesheet'; css.href = 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css';
+    document.head.appendChild(css);
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js';
+    s.onload = ok; s.onerror = () => fail(new Error('No se pudo cargar el mapa (Leaflet)'));
+    document.head.appendChild(s);
+  });
+}
+
 async function runView() {
+  await loadLeaflet();
   const data = await (await fetch('data/utrera-5k.json')).json();
   const track = data.track.map(([lat, lng]) => ({ lat, lng }));
   const pois = data.pois.map(p => ({ id: p.id, name: p.name, location: { lat: p.lat, lng: p.lng }, radiusM: p.radiusM }));
