@@ -91,8 +91,8 @@ async function runView() {
     <button class="ghost" id="stop">TERMINAR</button>`;
   const $ = (id) => document.getElementById(id);
   const map = L.map('map', { zoomControl: false });
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    { maxZoom: 19, attribution: '© OpenStreetMap © CARTO' }).addTo(map);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    { maxZoom: 19, className: 'dark-tiles', attribution: '© OpenStreetMap' }).addTo(map);
   const line = L.polyline(data.track, { color: '#c6ff3d', weight: 5 }).addTo(map);
   pois.forEach(p => L.circleMarker([p.location.lat, p.location.lng], { radius: 7, color: '#fff', fillColor: '#c6ff3d', fillOpacity: 1 }).bindTooltip(p.name).addTo(map));
   map.fitBounds(line.getBounds(), { padding: [20, 20] });
