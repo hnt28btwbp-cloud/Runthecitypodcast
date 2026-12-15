@@ -6,12 +6,14 @@ const app = document.getElementById('app');
 const configured = !SUPABASE_URL.startsWith('PEGA');
 const sb = configured ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
 const state = { km: 5, pace: 6, routes: [] };
+let ready = false, currentUser = null;
 const REAL_KM = { 5: 6.6, 10: 10 }; // el circuito de "5 km" mide 6,6 km reales
 const estMinutes = () => Math.round(REAL_KM[state.km] * state.pace);
 const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.round(s % 60)).padStart(2, '0')}`;
 const paceStr = (sPerKm) => (isFinite(sPerKm) && sPerKm > 0 ? `${Math.floor(sPerKm / 60)}'${String(Math.round(sPerKm % 60)).padStart(2, '0')}"` : "--'--\"");
 
 function loginView(msg = '') {
+  ready = true;
   app.innerHTML = `
     <h1>RUN THE CITY</h1><p class="sub">Discover cities at your own pace.</p>
     ${configured ? '' : '<div class="card msg">Falta configurar config.js con tu Supabase.</div>'}
@@ -38,8 +40,9 @@ async function loadRoutes() {
   state.routes = data || [];
 }
 
-async function homeView() {
-  await loadRoutes();
+function homeView() {
+  ready = true;
+  loadRoutes().catch(() => {}); // en segundo plano: la pantalla no espera a la red
   const available = state.km === 5;
   app.innerHTML = `
     <h1>Utrera</h1><p class="sub">Circuito cerrado con guía turístico en tus auriculares.</p>
@@ -135,6 +138,7 @@ async function runView() {
     let saved = 'No guardado (¿ejecutaste 003_traza_utrera.sql?)';
     try {
       const { data: u } = await sb.auth.getUser();
+      if (!state.routes[0]) await loadRoutes();
       const routeId = state.routes[0]?.id;
       if (routeId) {
         const { error } = await sb.from('runs').insert({ user_id: u.user.id, route_id: routeId, finished_at: new Date().toISOString(),
@@ -152,6 +156,18 @@ async function runView() {
 
 if (!sb) loginView();
 else {
-  sb.auth.onAuthStateChange((_e, session) => (session ? homeView() : loginView()));
-  sb.auth.getSession().then(({ data }) => (data.session ? homeView() : loginView()));
+  // Se aplaza con setTimeout y se ignoran eventos repetidos del mismo usuario:
+  // evita un bloqueo conocido de supabase-js y que la carrera se reinicie al volver a la pestaña.
+  sb.auth.onAuthStateChange((_e, session) => setTimeout(() => {
+    const uid = session?.user?.id ?? null;
+    if (ready && uid === currentUser) return;
+    currentUser = uid;
+    uid ? homeView() : loginView();
+  }, 0));
+  setTimeout(async () => { // plan B si no llega ningún evento
+    if (ready) return;
+    const { data } = await sb.auth.getSession();
+    currentUser = data.session?.user?.id ?? null;
+    currentUser ? homeView() : loginView();
+  }, 3000);
 }
