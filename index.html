@@ -8,12 +8,18 @@
 <meta name="theme-color" content="#0b0d10">
 <link rel="manifest" href="manifest.json">
 <title>Run the City</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<main id="app"></main>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+// Si algo falla al cargar, lo muestra en pantalla en rojo (en vez de dejarla en negro).
+function showErr(m){var d=document.getElementById('err');if(!d){d=document.createElement('pre');d.id='err';
+d.style.cssText='white-space:pre-wrap;color:#ff8a80;font-size:12px;padding:12px';document.body.appendChild(d);}
+d.textContent+=m+'\n';}
+window.addEventListener('error',function(e){showErr('Error: '+(e.message||'')+' '+(e.filename||(e.target&&(e.target.src||e.target.href))||''));},true);
+window.addEventListener('unhandledrejection',function(e){showErr('Error: '+((e.reason&&e.reason.message)||e.reason));});
+</script>
+<main id="app"><p style="color:#8a94a3">Cargando…</p></main>
 <script type="module" src="app.js"></script>
 </body>
 </html>
