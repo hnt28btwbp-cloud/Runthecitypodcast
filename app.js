@@ -66,13 +66,13 @@ function setupView() {
     <div class="card"><div class="note">Tiempo estimado (${String(REAL_KM[state.km]).replace('.', ',')} km)</div><div class="big">${estMinutes()} min</div>
       <div class="note">${available ? 'Circuito cerrado · Utrera' : 'El circuito de 10 km está en preparación'}</div></div>
     <button id="go" ${available && state.accessToday ? '' : 'disabled'}>Iniciar run</button>
-    <button class="ghost" id="demo">Probar audio</button>
+    <button class="ghost" id="demo">Probar audio</button><p class="note" id="dm"></p>
     <button class="ghost" id="out">‹ Volver a Utrera</button>
     <p class="note">Respeta las normas de circulación y presta atención al entorno.</p>`;
   app.querySelectorAll('[data-km]').forEach(b => b.onclick = () => { state.km = +b.dataset.km; setupView(); });
   app.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { state.pace = +b.dataset.p; setupView(); });
   document.getElementById('go').onclick = runView;
-  document.getElementById('demo').onclick = () => new AudioEngine().demo();
+  document.getElementById('demo').onclick = () => { document.getElementById('dm').textContent = new AudioEngine().demo(); };
   document.getElementById('out').onclick = () => cityView('utrera');
 }
 
@@ -193,10 +193,11 @@ async function landingView() {
   ready = true;
   const c = await getCities();
   app.innerHTML = `${topBar()}
-    <section class="hero">${ROUTE_ART}
+    <section class="hero">
       <h1>Corre.<br>Escucha.<br>Descubre.</h1>
       <p class="lead">Un guía turístico en tus auriculares y una voz que te dice por dónde ir. Cada entrenamiento, un viaje.</p>
-      <button id="cta">Ver ciudades</button></section>
+      <button id="cta">Ver ciudades</button>
+      ${ROUTE_ART}<p class="note" style="text-align:center">La ruta real de Utrera: 6,6 km</p></section>
     <h2>Qué es Run the City</h2>
     <p>Eliges una ciudad y un circuito cerrado, te pones los auriculares y corres. Un guía te cuenta la historia de cada lugar al llegar a él, y una voz de navegación te indica el camino para que no tengas que parar a mirar el mapa.</p>
     <h2>Para quién es</h2>
