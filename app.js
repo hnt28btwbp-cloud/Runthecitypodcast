@@ -1,12 +1,21 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.39.7/+esm';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { RouteProgress, haversine } from './geofence.js';
+import { AudioEngine } from './audio.js';
+import { detectTurns } from './nav.js';
+import * as cfg from './config.js';
+import { ROUTE_ART } from './art.js';
 
 const app = document.getElementById('app');
 const configured = !SUPABASE_URL.startsWith('PEGA');
 const sb = configured ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
-const state = { km: 5, pace: 6, routes: [] };
-let ready = false, currentUser = null;
+const state = { km: 5, pace: 6, routes: [], accessToday: false };
+let ready = false, currentUser = null, afterLogin = null;
+const $ = (id) => document.getElementById(id);
+const today = () => new Date().toLocaleDateString('sv-SE'); // AAAA-MM-DD, hora local
+const fmtDay = (d) => new Date(d + 'T12:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
+let citiesCache = null;
+const getCities = async () => (citiesCache ||= await (await fetch('data/cities.json')).json());
 const REAL_KM = { 5: 6.6, 10: 10 }; // el circuito de "5 km" mide 6,6 km reales
 const estMinutes = () => Math.round(REAL_KM[state.km] * state.pace);
 const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.round(s % 60)).padStart(2, '0')}`;
@@ -15,7 +24,8 @@ const paceStr = (sPerKm) => (isFinite(sPerKm) && sPerKm > 0 ? `${Math.floor(sPer
 function loginView(msg = '') {
   ready = true;
   app.innerHTML = `
-    <h1>RUN THE CITY</h1><p class="sub">Discover cities at your own pace.</p>
+    <button class="mini ghost back" id="lb">‹ Volver</button>
+    <h1>Entra en Run the City</h1><p class="sub">Con tu cuenta reservas días y guardas tus carreras.</p>
     ${configured ? '' : '<div class="card msg">Falta configurar config.js con tu Supabase.</div>'}
     <input id="email" type="email" placeholder="Email" autocomplete="email">
     <input id="pass" type="password" placeholder="Contraseña (mín. 6)" autocomplete="current-password">
@@ -23,6 +33,7 @@ function loginView(msg = '') {
     <button id="in">Entrar</button><button class="ghost" id="up">Crear cuenta</button>`;
   const creds = () => ({ email: email.value.trim(), password: pass.value });
   const show = (t) => (document.getElementById('msg').textContent = t);
+  document.getElementById('lb').onclick = landingView;
   document.getElementById('in').onclick = async () => {
     if (!sb) return show('Configura Supabase primero.');
     const { error } = await sb.auth.signInWithPassword(creds());
@@ -40,27 +51,29 @@ async function loadRoutes() {
   state.routes = data || [];
 }
 
-function homeView() {
+function setupView() {
   ready = true;
   loadRoutes().catch(() => {}); // en segundo plano: la pantalla no espera a la red
   const available = state.km === 5;
   app.innerHTML = `
     <h1>Utrera</h1><p class="sub">Circuito cerrado con guía turístico en tus auriculares.</p>
-    <h2>DISTANCIA</h2>
+    <h2>Distancia</h2>
     <div class="row"><button class="opt ${state.km===5?'on':''}" data-km="5">5 km</button>
       <button class="opt ${state.km===10?'on':''}" data-km="10">10 km</button></div>
-    <h2>RITMO</h2>
+    <h2>Ritmo</h2>
     <div class="row"><button class="opt ${state.pace===6?'on':''}" data-p="6">6' / km</button>
       <button class="opt ${state.pace===10?'on':''}" data-p="10">10' / km</button></div>
     <div class="card"><div class="note">Tiempo estimado (${String(REAL_KM[state.km]).replace('.', ',')} km)</div><div class="big">${estMinutes()} min</div>
       <div class="note">${available ? 'Circuito cerrado · Utrera' : 'El circuito de 10 km está en preparación'}</div></div>
-    <button id="go" ${available ? '' : 'disabled'}>INICIAR RUN</button>
-    <button class="ghost" id="out">Salir</button>
+    <button id="go" ${available && state.accessToday ? '' : 'disabled'}>Iniciar run</button>
+    <button class="ghost" id="demo">Probar audio</button>
+    <button class="ghost" id="out">‹ Volver a Utrera</button>
     <p class="note">Respeta las normas de circulación y presta atención al entorno.</p>`;
-  app.querySelectorAll('[data-km]').forEach(b => b.onclick = () => { state.km = +b.dataset.km; homeView(); });
-  app.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { state.pace = +b.dataset.p; homeView(); });
+  app.querySelectorAll('[data-km]').forEach(b => b.onclick = () => { state.km = +b.dataset.km; setupView(); });
+  app.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { state.pace = +b.dataset.p; setupView(); });
   document.getElementById('go').onclick = runView;
-  document.getElementById('out').onclick = () => sb.auth.signOut();
+  document.getElementById('demo').onclick = () => new AudioEngine().demo();
+  document.getElementById('out').onclick = () => cityView('utrera');
 }
 
 function loadLeaflet() {
@@ -77,26 +90,31 @@ function loadLeaflet() {
 }
 
 async function runView() {
+  const audio = new AudioEngine();
+  audio.unlock(); // dentro del toque en INICIAR RUN (iOS lo exige)
   await loadLeaflet();
   const data = await (await fetch('data/utrera-5k.json')).json();
   const track = data.track.map(([lat, lng]) => ({ lat, lng }));
   const pois = data.pois.map(p => ({ id: p.id, name: p.name, location: { lat: p.lat, lng: p.lng }, radiusM: p.radiusM }));
   const progress = new RouteProgress(pois, track);
+  const turns = detectTurns(track);
+  let ti = 0, halfSaid = false, twoKmSaid = false;
   app.innerHTML = `
     <div id="map"></div>
     <div class="stats"><div><b id="t">00:00</b><small>Tiempo</small></div>
       <div><b id="d">0,00</b><small>km</small></div><div><b id="p">--'--"</b><small>Ritmo</small></div></div>
     <div class="card"><small class="note">Próximo punto</small><div id="next"></div>
       <div class="alert" id="alert"></div><div class="note" id="left"></div><div class="note warn" id="wl"></div></div>
+    <div class="row"><button class="ghost" id="pp">Podcast ❚❚</button><button class="ghost" id="mp">Podcast: ON</button><button class="ghost" id="mg">Guía: ON</button></div>
     <button class="ghost" id="stop">TERMINAR</button>`;
   const $ = (id) => document.getElementById(id);
   const map = L.map('map', { zoomControl: false });
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     { maxZoom: 19, className: 'dark-tiles', attribution: '© OpenStreetMap' }).addTo(map);
-  const line = L.polyline(data.track, { color: '#c6ff3d', weight: 5 }).addTo(map);
-  pois.forEach(p => L.circleMarker([p.location.lat, p.location.lng], { radius: 7, color: '#fff', fillColor: '#c6ff3d', fillOpacity: 1 }).bindTooltip(p.name).addTo(map));
+  const line = L.polyline(data.track, { color: '#E3B04B', weight: 5 }).addTo(map);
+  pois.forEach(p => L.circleMarker([p.location.lat, p.location.lng], { radius: 7, color: '#fff', fillColor: '#E3B04B', fillOpacity: 1 }).bindTooltip(p.name).addTo(map));
   map.fitBounds(line.getBounds(), { padding: [20, 20] });
-  const me = L.circleMarker([0, 0], { radius: 9, color: '#fff', fillColor: '#2f80ff', fillOpacity: 1 });
+  const me = L.circleMarker([0, 0], { radius: 9, color: '#fff', fillColor: '#4C7BE0', fillOpacity: 1 });
 
   const startedAt = Date.now();
   let dist = 0, last = null, followed = false, wake = null;
@@ -109,13 +127,18 @@ async function runView() {
   const onVis = () => { if (document.visibilityState === 'visible' && 'wakeLock' in navigator) getWake(); };
   document.addEventListener('visibilitychange', onVis);
 
+  audio.onMissing = () => { document.getElementById('alert').textContent += ' · Audio de este punto en preparación'; };
   const handle = (e) => {
-    const a = $('alert');
-    if (e.type === 'poi_approach') a.textContent = `Llegando a ${e.poi.name} (${e.distM} m)`;
-    if (e.type === 'poi_enter') { a.textContent = `Estás en ${e.poi.name}`; $('next').textContent = nextName(); }
-    if (e.type === 'off_route') a.textContent = `Te has desviado de la ruta (${e.distM} m)`;
-    if (e.type === 'back_on_route') a.textContent = 'De vuelta en la ruta';
+    const al = $('alert');
+    if (e.type === 'poi_approach') { al.textContent = `Llegando a ${e.poi.name} (${e.distM} m)`; audio.say(`Llegando a ${e.poi.name}`); }
+    if (e.type === 'poi_enter') { al.textContent = `Estás en ${e.poi.name}`; $('next').textContent = nextName(); audio.play(`audio/${e.poi.id}.mp3`); }
+    if (e.type === 'off_route') { al.textContent = `Te has desviado de la ruta (${e.distM} m)`; audio.say('Te has desviado de la ruta'); }
+    if (e.type === 'back_on_route') { al.textContent = 'De vuelta en la ruta'; audio.say('De vuelta en la ruta'); }
   };
+  $('pp').onclick = () => { $('pp').textContent = audio.togglePause() ? 'Podcast ▶' : 'Podcast ❚❚'; };
+  $('mp').onclick = () => { const m = !audio.mutedPodcast; audio.setMutedPodcast(m); $('mp').textContent = 'Podcast: ' + (m ? 'OFF' : 'ON'); };
+  $('mg').onclick = () => { const m = !audio.mutedGuide; audio.setMutedGuide(m); $('mg').textContent = 'Guía: ' + (m ? 'OFF' : 'ON'); };
+  audio.say('Empezamos. Respeta las normas de circulación y presta atención al entorno.');
   const watchId = navigator.geolocation.watchPosition((pos) => {
     const { latitude: lat, longitude: lng, accuracy } = pos.coords, p = { lat, lng };
     me.setLatLng([lat, lng]).addTo(map);
@@ -125,6 +148,10 @@ async function runView() {
       else { const d = haversine(last, p); if (d >= 3) { if (d < 100) dist += d; last = p; } }
     }
     progress.update(p, accuracy).forEach(handle);
+    const t = turns[ti];
+    if (t && haversine(p, t.pt) <= 70) { audio.say(t.dir === 'vuelta' ? 'En unos 50 metros, da media vuelta' : `En unos 50 metros, gira a la ${t.dir}`); ti++; }
+    if (!halfSaid && dist >= data.distanceM / 2) { halfSaid = true; audio.say('Has completado la mitad del recorrido'); }
+    if (!twoKmSaid && data.distanceM - dist <= 2000 && dist > 1000) { twoKmSaid = true; audio.say('Quedan 2 kilómetros para terminar'); }
     $('d').textContent = (dist / 1000).toFixed(2).replace('.', ',');
     $('p').textContent = paceStr(dist > 50 ? (Date.now() - startedAt) / 1000 / (dist / 1000) : NaN);
     $('left').textContent = `Quedan ≈ ${Math.max(0, (data.distanceM - dist) / 1000).toFixed(1).replace('.', ',')} km (aprox.)`;
@@ -132,7 +159,7 @@ async function runView() {
   { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 });
 
   $('stop').onclick = async () => {
-    navigator.geolocation.clearWatch(watchId); clearInterval(ticker);
+    navigator.geolocation.clearWatch(watchId); clearInterval(ticker); audio.stop();
     document.removeEventListener('visibilitychange', onVis); wake?.release?.();
     const secs = Math.round((Date.now() - startedAt) / 1000);
     let saved = 'No guardado (¿ejecutaste 003_traza_utrera.sql?)';
@@ -150,24 +177,117 @@ async function runView() {
       <div class="stats"><div><b>${(dist/1000).toFixed(2).replace('.', ',')}</b><small>km</small></div>
       <div><b>${mmss(secs)}</b><small>Tiempo</small></div><div><b>${paceStr(dist > 50 ? secs / (dist / 1000) : NaN)}</b><small>Ritmo</small></div></div>
       <p class="note">${saved}</p><button id="back">Volver al inicio</button>`;
-    document.getElementById('back').onclick = homeView;
+    document.getElementById('back').onclick = () => cityView('utrera');
   };
 }
 
-if (!sb) loginView();
+
+function topBar() {
+  return `<div class="top"><span class="logo">Run the City</span><button class="mini ghost" id="auth">${currentUser ? 'Salir' : 'Entrar'}</button></div>`;
+}
+function bindAuth() {
+  $('auth').onclick = () => (currentUser ? sb.auth.signOut() : loginView());
+}
+
+async function landingView() {
+  ready = true;
+  const c = await getCities();
+  app.innerHTML = `${topBar()}
+    <section class="hero">${ROUTE_ART}
+      <h1>Corre.<br>Escucha.<br>Descubre.</h1>
+      <p class="lead">Un guía turístico en tus auriculares y una voz que te dice por dónde ir. Cada entrenamiento, un viaje.</p>
+      <button id="cta">Ver ciudades</button></section>
+    <h2>Qué es Run the City</h2>
+    <p>Eliges una ciudad y un circuito cerrado, te pones los auriculares y corres. Un guía te cuenta la historia de cada lugar al llegar a él, y una voz de navegación te indica el camino para que no tengas que parar a mirar el mapa.</p>
+    <h2>Para quién es</h2>
+    <ul class="who"><li>Corredores curiosos que se aburren de repetir las mismas calles.</li>
+      <li>Viajeros que quieren conocer una ciudad a su ritmo, antes del desayuno o al atardecer.</li>
+      <li>Vecinos que quieren redescubrir su propia ciudad.</li></ul>
+    <h2 id="cities">Ya puedes correr aquí</h2>
+    ${c.live.map(x => `<article class="city"><h3>${x.name}<span class="tag">Beta</span></h3>
+      <p class="sub">${x.tagline}</p>
+      <div class="facts"><span><b>${String(x.distanceKm).replace('.', ',')}</b>km</span><span><b>${x.minutes}</b>min a 6'/km</span><span><b>${x.pois.length}</b>puntos</span></div>
+      <button data-city="${x.slug}">Ver ${x.name}</button></article>`).join('')}
+    <h2>Próximamente</h2>
+    <div class="chips">${c.soon.map(n => `<span>${n}</span>`).join('')}</div>
+    <p class="world">Recorreremos el mundo escuchando su historia.</p>
+    <h2>¿Dónde quieres correr?</h2>
+    <p>Dinos qué ciudad quieres ver aquí y la tendremos en cuenta.</p>
+    <input id="sc" placeholder="Ciudad o lugar"><input id="se" type="email" placeholder="Tu email (opcional, para avisarte)">
+    <button id="ss">Enviar sugerencia</button><p class="msg" id="sm"></p>
+    <p class="note">Corre con atención: respeta las normas de circulación y presta atención al entorno.</p>`;
+  bindAuth();
+  $('cta').onclick = () => $('cities').scrollIntoView({ behavior: 'smooth' });
+  app.querySelectorAll('[data-city]').forEach(b => b.onclick = () => cityView(b.dataset.city));
+  $('ss').onclick = async () => {
+    const city = $('sc').value.trim(), email = $('se').value.trim() || null;
+    if (!city) return ($('sm').textContent = 'Escribe la ciudad que te gustaría.');
+    let ok = false;
+    if (sb) { const { error } = await sb.from('suggestions').insert({ city, email }); ok = !error; }
+    if (cfg.FORMSPREE_URL) {
+      try {
+        const r = await fetch(cfg.FORMSPREE_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ ciudad: city, email: email || '(sin email)' }) });
+        ok = ok || r.ok;
+      } catch { /* sin conexión */ }
+    }
+    $('sm').style.color = ok ? '#8fd694' : '';
+    $('sm').textContent = ok ? '¡Gracias! Hemos recibido tu sugerencia.' : 'No se pudo enviar. Inténtalo de nuevo más tarde.';
+    if (ok) { $('sc').value = ''; $('se').value = ''; }
+  };
+}
+
+async function cityView(slug) {
+  ready = true;
+  const c = (await getCities()).live.find(x => x.slug === slug);
+  app.innerHTML = `<button class="mini ghost back" id="b">‹ Ciudades</button>
+    <h1>${c.name}</h1><p class="sub">${c.region}</p>
+    <div class="facts"><span><b>${String(c.distanceKm).replace('.', ',')}</b>km</span><span><b>${c.minutes}</b>min a 6'/km</span><span><b>${c.pois.length}</b>puntos</span></div>
+    <p>${c.summary}</p>
+    <div class="card"><span class="note">${c.status}</span></div>
+    <h2>Qué vas a recorrer</h2><ul class="pois">${c.pois.map(p => `<li>${p}</li>`).join('')}</ul>
+    <h2>Tu acceso</h2><div id="acc" class="card">Cargando…</div>`;
+  $('b').onclick = landingView;
+  const box = $('acc');
+  const price = c.price ? `${c.price} € por día.` : 'Gratis durante la beta; el pago llegará pronto.';
+  if (!currentUser) {
+    box.innerHTML = `<p>Elige un día para correr: tendrás acceso a ${c.name} las 24 horas de ese día.</p><p class="note">${price}</p><button id="login">Entrar para reservar</button>`;
+    $('login').onclick = () => { afterLogin = () => cityView(slug); loginView('Entra o crea tu cuenta para reservar.'); };
+    return;
+  }
+  const { data: city } = await sb.from('cities').select('id').eq('slug', slug).maybeSingle();
+  if (!city) { box.textContent = 'Esta ciudad aún no está activada en la base de datos (ejecuta 004_sugerencias_y_accesos.sql).'; return; }
+  const { data: ents } = await sb.from('entitlements').select('access_date').eq('city_id', city.id).gte('access_date', today()).order('access_date');
+  const dates = (ents || []).map(e => e.access_date);
+  state.accessToday = dates.includes(today());
+  box.innerHTML = `${state.accessToday ? '<p><b>Tienes acceso hoy.</b></p><button id="go">Iniciar run</button><hr style="border:0;border-top:1px solid #252d4a;margin:14px 0">' : ''}
+    <p>Elige el día en que quieres correr:</p>
+    <input type="date" id="day" min="${today()}" value="${today()}">
+    <button id="book" class="${state.accessToday ? 'ghost' : ''}">Reservar este día</button>
+    <p class="note">Acceso de 24 horas el día elegido. ${price}</p><p class="msg" id="bm"></p>
+    ${dates.length ? `<p class="note">Días reservados: ${dates.map(fmtDay).join(', ')}</p>` : ''}`;
+  if (state.accessToday) $('go').onclick = setupView;
+  $('book').onclick = async () => {
+    const day = $('day').value; if (!day) return;
+    const { error } = await sb.from('entitlements').insert({ city_id: city.id, access_date: day });
+    if (!error) return cityView(slug);
+    $('bm').textContent = error.code === '23505' ? 'Ya tienes reservado ese día.' : 'No se pudo reservar: ' + error.message;
+  };
+}
+
+if (!sb) landingView();
 else {
-  // Se aplaza con setTimeout y se ignoran eventos repetidos del mismo usuario:
-  // evita un bloqueo conocido de supabase-js y que la carrera se reinicie al volver a la pestaña.
+  landingView(); // se ve al instante; si hay sesión, se actualiza al llegar el evento
+  // Se aplaza con setTimeout y se ignoran eventos repetidos del mismo usuario (evita bloqueos y reinicios en plena carrera).
+  const route = () => { if (afterLogin && currentUser) { const f = afterLogin; afterLogin = null; f(); } else landingView(); };
   sb.auth.onAuthStateChange((_e, session) => setTimeout(() => {
     const uid = session?.user?.id ?? null;
     if (ready && uid === currentUser) return;
-    currentUser = uid;
-    uid ? homeView() : loginView();
+    currentUser = uid; route();
   }, 0));
   setTimeout(async () => { // plan B si no llega ningún evento
     if (ready) return;
     const { data } = await sb.auth.getSession();
-    currentUser = data.session?.user?.id ?? null;
-    currentUser ? homeView() : loginView();
+    currentUser = data.session?.user?.id ?? null; route();
   }, 3000);
 }

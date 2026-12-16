@@ -1,2 +1,8 @@
-{ "name": "Run the City", "short_name": "RunTheCity", "start_url": "./", "display": "standalone",
-  "background_color": "#0b0d10", "theme_color": "#0b0d10" }
+{
+ "name": "Run the City",
+ "short_name": "RunTheCity",
+ "start_url": "./",
+ "display": "standalone",
+ "background_color": "#0F1424",
+ "theme_color": "#0F1424"
+}
