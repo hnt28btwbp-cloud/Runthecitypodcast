@@ -18,6 +18,30 @@
     "Consolación de Utrera",
     "Ayuntamiento de Utrera",
     "Barrio Judío de Utrera"
+   ],
+   "routeFile": "data/utrera-5k.json",
+   "routeSlug": "utrera-ruta-piloto"
+  },
+  {
+   "slug": "gran-canaria",
+   "name": "Gran Canaria",
+   "region": "Maspalomas",
+   "tagline": "Charca, faro y costa de Maspalomas",
+   "summary": "Circuito cerrado con salida y llegada en Maspalomas: la charca, el faro de Maspalomas y el paseo y la playa de Meloneras.",
+   "status": "En pruebas: la ruta es provisional (esquemática) y se está ajustando. Los audios llegarán más adelante.",
+   "distanceKm": 5.7,
+   "minutes": 34,
+   "price": null,
+   "tag": "En pruebas",
+   "provisional": true,
+   "warning": "En Maspalomas, mantente en los senderos señalizados de la reserva de las dunas.",
+   "routeFile": "data/maspalomas-provisional.json",
+   "routeSlug": "maspalomas-ruta-piloto",
+   "pois": [
+    "Charca de Maspalomas",
+    "Faro de Maspalomas",
+    "Paseo de Meloneras",
+    "Playa de Meloneras"
    ]
   }
  ],
