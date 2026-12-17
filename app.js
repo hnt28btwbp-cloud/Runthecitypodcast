@@ -47,33 +47,30 @@ function loginView(msg = '') {
 }
 
 async function loadRoutes() {
-  const { data } = await sb.from('routes').select('id,name,distance_km').eq('distance_km', state.km);
+  const { data } = await sb.from('routes').select('id,name').eq('slug', state.city?.routeSlug || 'sin-ruta');
   state.routes = data || [];
 }
 
 function setupView() {
   ready = true;
-  loadRoutes().catch(() => {}); // en segundo plano: la pantalla no espera a la red
-  const available = state.km === 5;
+  const c = state.city;
+  loadRoutes().catch(() => {});
+  const mins = Math.round(c.distanceKm * state.pace);
   app.innerHTML = `
-    <h1>Utrera</h1><p class="sub">Circuito cerrado con guía turístico en tus auriculares.</p>
-    <h2>Distancia</h2>
-    <div class="row"><button class="opt ${state.km===5?'on':''}" data-km="5">5 km</button>
-      <button class="opt ${state.km===10?'on':''}" data-km="10">10 km</button></div>
+    <h1>${c.name}</h1><p class="sub">Circuito cerrado con guía turístico en tus auriculares.</p>
     <h2>Ritmo</h2>
     <div class="row"><button class="opt ${state.pace===6?'on':''}" data-p="6">6' / km</button>
       <button class="opt ${state.pace===10?'on':''}" data-p="10">10' / km</button></div>
-    <div class="card"><div class="note">Tiempo estimado (${String(REAL_KM[state.km]).replace('.', ',')} km)</div><div class="big">${estMinutes()} min</div>
-      <div class="note">${available ? 'Circuito cerrado · Utrera' : 'El circuito de 10 km está en preparación'}</div></div>
-    <button id="go" ${available && state.accessToday ? '' : 'disabled'}>Iniciar run</button>
+    <div class="card"><div class="note">Tiempo estimado (${String(c.distanceKm).replace('.', ',')} km)</div><div class="big">${mins} min</div>
+      <div class="note">${c.provisional ? 'Ruta provisional en pruebas: no la uses para navegar' : 'Circuito cerrado en ' + c.name}</div></div>
+    <button id="go" ${state.accessToday ? '' : 'disabled'}>Iniciar run</button>
     <button class="ghost" id="demo">Probar audio</button><p class="note" id="dm"></p>
-    <button class="ghost" id="out">‹ Volver a Utrera</button>
-    <p class="note">Respeta las normas de circulación y presta atención al entorno.</p>`;
-  app.querySelectorAll('[data-km]').forEach(b => b.onclick = () => { state.km = +b.dataset.km; setupView(); });
+    <button class="ghost" id="out">‹ Volver a ${c.name}</button>
+    <p class="note">Respeta las normas de circulación y presta atención al entorno.${c.warning ? ' ' + c.warning : ''}</p>`;
   app.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { state.pace = +b.dataset.p; setupView(); });
   document.getElementById('go').onclick = runView;
   document.getElementById('demo').onclick = () => { document.getElementById('dm').textContent = new AudioEngine().demo(); };
-  document.getElementById('out').onclick = () => cityView('utrera');
+  document.getElementById('out').onclick = () => cityView(c.slug);
 }
 
 function loadLeaflet() {
@@ -93,13 +90,14 @@ async function runView() {
   const audio = new AudioEngine();
   audio.unlock(); // dentro del toque en INICIAR RUN (iOS lo exige)
   await loadLeaflet();
-  const data = await (await fetch('data/utrera-5k.json')).json();
+  const data = await (await fetch(state.city.routeFile)).json();
   const track = data.track.map(([lat, lng]) => ({ lat, lng }));
   const pois = data.pois.map(p => ({ id: p.id, name: p.name, location: { lat: p.lat, lng: p.lng }, radiusM: p.radiusM }));
-  const progress = new RouteProgress(pois, track);
-  const turns = detectTurns(track);
+  const provisional = !!data.provisional; // ruta esquemática: sin avisos de giro ni de desvío
+  const progress = new RouteProgress(pois, provisional ? [] : track);
+  const turns = provisional ? [] : detectTurns(track);
   let ti = 0, halfSaid = false, twoKmSaid = false;
-  app.innerHTML = `
+  app.innerHTML = `${provisional ? '<p class="note warn">Ruta provisional: sin avisos de giro ni de desvío.</p>' : ''}
     <div id="map"></div>
     <div class="stats"><div><b id="t">00:00</b><small>Tiempo</small></div>
       <div><b id="d">0,00</b><small>km</small></div><div><b id="p">--'--"</b><small>Ritmo</small></div></div>
@@ -138,7 +136,7 @@ async function runView() {
   $('pp').onclick = () => { $('pp').textContent = audio.togglePause() ? 'Podcast ▶' : 'Podcast ❚❚'; };
   $('mp').onclick = () => { const m = !audio.mutedPodcast; audio.setMutedPodcast(m); $('mp').textContent = 'Podcast: ' + (m ? 'OFF' : 'ON'); };
   $('mg').onclick = () => { const m = !audio.mutedGuide; audio.setMutedGuide(m); $('mg').textContent = 'Guía: ' + (m ? 'OFF' : 'ON'); };
-  audio.say('Empezamos. Respeta las normas de circulación y presta atención al entorno.');
+  audio.say('Empezamos. Respeta las normas de circulación y presta atención al entorno.' + (state.city.warning ? ' ' + state.city.warning : ''));
   const watchId = navigator.geolocation.watchPosition((pos) => {
     const { latitude: lat, longitude: lng, accuracy } = pos.coords, p = { lat, lng };
     me.setLatLng([lat, lng]).addTo(map);
@@ -177,7 +175,7 @@ async function runView() {
       <div class="stats"><div><b>${(dist/1000).toFixed(2).replace('.', ',')}</b><small>km</small></div>
       <div><b>${mmss(secs)}</b><small>Tiempo</small></div><div><b>${paceStr(dist > 50 ? secs / (dist / 1000) : NaN)}</b><small>Ritmo</small></div></div>
       <p class="note">${saved}</p><button id="back">Volver al inicio</button>`;
-    document.getElementById('back').onclick = () => cityView('utrera');
+    document.getElementById('back').onclick = () => cityView(state.city.slug);
   };
 }
 
@@ -205,7 +203,7 @@ async function landingView() {
       <li>Viajeros que quieren conocer una ciudad a su ritmo, antes del desayuno o al atardecer.</li>
       <li>Vecinos que quieren redescubrir su propia ciudad.</li></ul>
     <h2 id="cities">Ya puedes correr aquí</h2>
-    ${c.live.map(x => `<article class="city"><h3>${x.name}<span class="tag">Beta</span></h3>
+    ${c.live.map(x => `<article class="city"><h3>${x.name}<span class="tag">${x.tag || 'Beta'}</span></h3>
       <p class="sub">${x.tagline}</p>
       <div class="facts"><span><b>${String(x.distanceKm).replace('.', ',')}</b>km</span><span><b>${x.minutes}</b>min a 6'/km</span><span><b>${x.pois.length}</b>puntos</span></div>
       <button data-city="${x.slug}">Ver ${x.name}</button></article>`).join('')}
@@ -241,6 +239,7 @@ async function landingView() {
 async function cityView(slug) {
   ready = true;
   const c = (await getCities()).live.find(x => x.slug === slug);
+  state.city = c;
   app.innerHTML = `<button class="mini ghost back" id="b">‹ Ciudades</button>
     <h1>${c.name}</h1><p class="sub">${c.region}</p>
     <div class="facts"><span><b>${String(c.distanceKm).replace('.', ',')}</b>km</span><span><b>${c.minutes}</b>min a 6'/km</span><span><b>${c.pois.length}</b>puntos</span></div>

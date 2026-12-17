@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calcular ruta · Run the City</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<style>
+body{margin:0;background:#0F1424;color:#F3EFE6;font:16px/1.4 -apple-system,system-ui,sans-serif;padding:16px;max-width:520px;margin:auto}
+textarea{width:100%;background:#171D33;color:#F3EFE6;border:1.5px solid #2c3556;border-radius:12px;padding:10px;font:13px/1.5 ui-monospace,monospace}
+button{width:100%;padding:15px;margin:8px 0;border:0;border-radius:14px;font:700 17px system-ui;background:#E3B04B;color:#1a1405}
+button.g{background:transparent;color:#F3EFE6;border:1.5px solid #2c3556}
+#map{height:48vh;border-radius:14px;margin:8px 0;display:none}#out{display:none}#raw{display:none}
+</style></head><body>
+<h2>Calcular ruta a pie por las calles</h2>
+<p style="color:#8E97B3">Un punto por línea: <b>nombre; latitud; longitud</b>. La ruta pasa por ellos en orden.</p>
+<textarea id="wp" rows="13">Salida · Hotel Maspalomas Princess; 27.7515; -15.5810
+Av. Touroperador TUI; 27.7485; -15.5830
+Charca de Maspalomas; 27.7435; -15.5865
+Faro de Maspalomas; 27.7390; -15.5862
+Paseo de Meloneras; 27.7375; -15.5930
+Playa de Meloneras; 27.7375; -15.6000
+Calle Mar Blanco; 27.7410; -15.6005
+GC-500; 27.7455; -15.5960
+Calle Cristóbal Colón; 27.7490; -15.5900
+Av. Touroperador Luxair; 27.7510; -15.5855
+Av. Touroperador TUI (bajada); 27.7505; -15.5825
+Llegada · Hotel Maspalomas Princess; 27.7515; -15.5810</textarea>
+<button id="calc">Calcular ruta</button><p id="st" style="color:#8E97B3"></p>
+<div id="map"></div>
+<div id="out"><button id="copy">Copiar datos de la ruta</button><button class="g" id="gpx">Descargar GPX</button><textarea id="raw" rows="6"></textarea></div>
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script type="module" src="ruta.js"></script>
+</body></html>
