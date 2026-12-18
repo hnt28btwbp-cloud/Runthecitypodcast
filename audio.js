@@ -1,12 +1,13 @@
-// Dos canales: PODCAST (archivo mp3 por POI) y GUÍA (voz del navegador, con prioridad).
-// El podcast pasa por un GainNode: en iPhone element.volume no funciona, así que el ducking se hace con Web Audio.
+// Dos canales: PODCAST (archivo grabado o, si no existe, voz del navegador) y GUÍA (voz del navegador, con prioridad).
+// El mp3/m4a pasa por un GainNode: en iPhone element.volume no funciona, así que el ducking se hace con Web Audio.
 // Silencio en bucle: en iPhone hace que el audio suene aunque el interruptor de silencio esté activado.
 const SILENCE = 'data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSADAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';
 export class AudioEngine {
   constructor() {
     this.ctx = null; this.gain = null; this.el = new Audio(); this.el.preload = 'auto';
     this.mutedGuide = false; this.mutedPodcast = false;
-    this.speaking = false; this.queue = []; this.pending = null; this.onMissing = null;
+    this.queue = []; this.busy = null; this.speaking = false; // busy: 'guide' | 'narr' | null
+    this.pending = null; this.narr = null; this.narrPaused = false; this.onMissing = null;
   }
   unlock() { // llamar DENTRO de un toque del usuario (requisito de iOS)
     if (!this.keep) { this.keep = new Audio(SILENCE); this.keep.loop = true; }
@@ -27,28 +28,73 @@ export class AudioEngine {
     const t = this.ctx.currentTime, g = this.gain.gain;
     g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(v, t + secs);
   }
-  say(text) { // canal GUÍA: tiene prioridad y baja el podcast mientras habla
-    if (this.mutedGuide || !('speechSynthesis' in window)) return;
-    this.queue.push(text); if (!this.speaking) this._next();
-  }
-  _next() {
-    const text = this.queue.shift();
-    if (!text) { this.speaking = false; this.setGain(this.level(), 1.5); this._flush(); return; } // sube el volumen poco a poco
-    this.speaking = true; this.setGain(this.mutedPodcast ? 0 : 0.2, 0.2);
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = 'es-ES'; u.rate = 1.05; u.onend = u.onerror = () => this._next();
+  _speak(text, done) {
+    const u = new SpeechSynthesisUtterance(text); u.lang = 'es-ES'; u.rate = 1.0;
+    let fin = false; const end = (ok) => { if (!fin) { fin = true; done(ok); } };
+    u.onend = () => end(true); u.onerror = () => end(false);
     speechSynthesis.speak(u);
   }
-  play(url) { this.pending = url; if (!this.speaking) this._flush(); } // canal PODCAST: no se pisa con la guía
-  _flush() {
-    if (!this.pending) return;
-    const url = this.pending; this.pending = null; let warned = false;
-    const miss = () => { if (!warned) { warned = true; this.onMissing?.(url); } };
-    this.el.onerror = miss; this.el.src = url; this.el.play().catch(miss);
+  _pump() { // la guía siempre va primero; luego la narración; luego el archivo de audio
+    if (!('speechSynthesis' in window) || this.busy) return;
+    const text = this.queue.shift();
+    if (text) {
+      this.busy = 'guide'; this.speaking = true; this.setGain(this.mutedPodcast ? 0 : 0.2, 0.2);
+      this._speak(text, () => { this.busy = null; this._pump(); });
+      return;
+    }
+    if (this.speaking) { this.speaking = false; this.setGain(this.level(), 1.5); } // el podcast sube poco a poco
+    const n = this.narr;
+    if (n && !this.narrPaused && !this.mutedPodcast) {
+      if (n.i >= n.s.length) { this.narr = null; this._flush(); return; }
+      const idx = n.i; this.busy = 'narr';
+      this._speak(n.s[idx], (ok) => { this.busy = null; if (ok) n.i = idx + 1; this._pump(); });
+      return;
+    }
+    this._flush();
   }
-  setMutedPodcast(m) { this.mutedPodcast = m; if (!this.speaking) this.setGain(this.level(), 0.3); }
-  setMutedGuide(m) { this.mutedGuide = m; if (m) { this.queue = []; speechSynthesis.cancel(); } }
-  togglePause() { if (this.el.paused) { this.el.play().catch(() => {}); return false; } this.el.pause(); return true; }
+  say(text) { // canal GUÍA: interrumpe la narración y esta continúa después en la misma frase
+    if (this.mutedGuide || !('speechSynthesis' in window)) return;
+    this.queue.push(text);
+    if (this.busy === 'narr') speechSynthesis.cancel(); else this._pump();
+  }
+  narrate(text) { // canal PODCAST con voz del navegador
+    this.narr = { s: text.match(/[^.!?]+[.!?]+/g)?.map(x => x.trim()) || [text], i: 0 };
+    this.narrPaused = false;
+    if (this.busy === 'narr') speechSynthesis.cancel(); else this._pump();
+  }
+  play(id, text) { // intenta audio/<id>.mp3, luego .m4a; si no hay archivo, narra el guion con la voz del navegador
+    this.narr = null; this.pending = { urls: [`audio/${id}.mp3`, `audio/${id}.m4a`], text };
+    if (!this.busy) this._flush(); else if (this.busy === 'narr') speechSynthesis.cancel();
+  }
+  _flush() {
+    const p = this.pending; if (!p || this.busy) return;
+    this.pending = null; const urls = [...p.urls]; const token = (this.token = (this.token || 0) + 1);
+    const giveUp = () => { if (token !== this.token) return; if (p.text) this.narrate(p.text); else this.onMissing?.(p.urls[0]); };
+    const tryNext = async () => { // comprueba si el archivo existe antes de reproducirlo
+      if (token !== this.token) return;
+      const url = urls.shift(); let ok = false;
+      try { ok = (await fetch(url, { method: 'HEAD' })).ok; } catch { /* sin red */ }
+      if (token !== this.token) return;
+      if (!ok) return urls.length ? tryNext() : giveUp();
+      this.el.src = url; this.el.play().catch(giveUp);
+    };
+    tryNext();
+  }
+  setMutedPodcast(m) {
+    this.mutedPodcast = m;
+    if (m) { if (this.busy === 'narr') speechSynthesis.cancel(); } else this._pump();
+    if (!this.speaking) this.setGain(this.level(), 0.3);
+  }
+  setMutedGuide(m) { this.mutedGuide = m; if (m) { this.queue = []; if (this.busy === 'guide') speechSynthesis.cancel(); } }
+  togglePause() {
+    if (this.narr) {
+      this.narrPaused = !this.narrPaused;
+      if (this.narrPaused) { if (this.busy === 'narr') speechSynthesis.cancel(); } else this._pump();
+      return this.narrPaused;
+    }
+    if (this.el.paused) { this.el.play().catch(() => {}); return false; }
+    this.el.pause(); return true;
+  }
   demo() { // tono (hace de podcast) + voz: la voz baja el tono y este se recupera
     this.unlock();
     const osc = this.ctx.createOscillator(), g = this.ctx.createGain();
@@ -61,5 +107,9 @@ export class AudioEngine {
       ? 'Sonando… Si no oyes nada, sube el volumen del iPhone.'
       : 'Este navegador no tiene voz: solo oirás el tono.';
   }
-  stop() { this.keep?.pause(); this.queue = []; this.pending = null; this.el.pause(); if ('speechSynthesis' in window) speechSynthesis.cancel(); this.ctx?.close(); }
+  stop() {
+    this.keep?.pause(); this.queue = []; this.pending = null; this.narr = null; this.el.pause();
+    if ('speechSynthesis' in window) speechSynthesis.cancel();
+    this.ctx?.close();
+  }
 }

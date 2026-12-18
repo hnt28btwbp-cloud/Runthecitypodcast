@@ -92,7 +92,7 @@ async function runView() {
   await loadLeaflet();
   const data = await (await fetch(state.city.routeFile)).json();
   const track = data.track.map(([lat, lng]) => ({ lat, lng }));
-  const pois = data.pois.map(p => ({ id: p.id, name: p.name, location: { lat: p.lat, lng: p.lng }, radiusM: p.radiusM }));
+  const pois = data.pois.map(p => ({ id: p.id, name: p.name, script: p.script, location: { lat: p.lat, lng: p.lng }, radiusM: p.radiusM }));
   const provisional = !!data.provisional; // ruta esquemática: sin avisos de giro ni de desvío
   const progress = new RouteProgress(pois, provisional ? [] : track);
   const turns = provisional ? [] : detectTurns(track);
@@ -129,7 +129,7 @@ async function runView() {
   const handle = (e) => {
     const al = $('alert');
     if (e.type === 'poi_approach') { al.textContent = `Llegando a ${e.poi.name} (${e.distM} m)`; audio.say(`Llegando a ${e.poi.name}`); }
-    if (e.type === 'poi_enter') { al.textContent = `Estás en ${e.poi.name}`; $('next').textContent = nextName(); audio.play(`audio/${e.poi.id}.mp3`); }
+    if (e.type === 'poi_enter') { al.textContent = `Estás en ${e.poi.name}`; $('next').textContent = nextName(); audio.play(e.poi.id, e.poi.script); }
     if (e.type === 'off_route') { al.textContent = `Te has desviado de la ruta (${e.distM} m)`; audio.say('Te has desviado de la ruta'); }
     if (e.type === 'back_on_route') { al.textContent = 'De vuelta en la ruta'; audio.say('De vuelta en la ruta'); }
   };
