@@ -9,7 +9,7 @@ export class AudioEngine {
     this.queue = []; this.busy = null; this.speaking = false; // busy: 'guide' | 'narr' | null
     this.pending = null; this.narr = null; this.narrPaused = false; this.onMissing = null;
   }
-  unlock() { // llamar DENTRO de un toque del usuario (requisito de iOS)
+  unlock(musicUrl) { // llamar DENTRO de un toque del usuario (requisito de iOS)
     if (!this.keep) { this.keep = new Audio(SILENCE); this.keep.loop = true; }
     this.keep.play().catch(() => {});
     if (!this.ctx) {
@@ -20,8 +20,22 @@ export class AudioEngine {
       this.gain.connect(this.ctx.destination);
     }
     this.ctx.resume();
+    if (musicUrl && !this.music) { // música de fondo (opcional): si no existe el archivo, simplemente no suena
+      this.music = new Audio(musicUrl); this.music.loop = true; this.music.preload = 'auto';
+      this.musicGain = this.ctx.createGain(); this.musicGain.gain.value = 0;
+      this.ctx.createMediaElementSource(this.music).connect(this.musicGain); this.musicGain.connect(this.ctx.destination);
+      this.music.play().then(() => { this.musicOn = true; }).catch(() => { this.musicOn = false; });
+      this.tick = setInterval(() => this._musicTick(), 300);
+    }
     if ('speechSynthesis' in window) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); }
   }
+  isBusy() { return !!(this.busy || this.queue.length || this.pending || this.narr || (!this.el.paused && !this.el.ended)); }
+  _musicTick() { // la música baja cuando habla algo y sube cuando hay silencio
+    if (!this.musicOn || !this.ctx) return;
+    const target = this.mutedMusic ? 0 : this.isBusy() ? 0.08 : 0.3;
+    this.musicGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.4);
+  }
+  setMutedMusic(m) { this.mutedMusic = m; this._musicTick(); }
   level() { return this.mutedPodcast ? 0 : 1; }
   setGain(v, secs = 0.3) {
     if (!this.gain) return;
@@ -108,7 +122,7 @@ export class AudioEngine {
       : 'Este navegador no tiene voz: solo oirás el tono.';
   }
   stop() {
-    this.keep?.pause(); this.queue = []; this.pending = null; this.narr = null; this.el.pause();
+    clearInterval(this.tick); this.music?.pause(); this.keep?.pause(); this.queue = []; this.pending = null; this.narr = null; this.el.pause();
     if ('speechSynthesis' in window) speechSynthesis.cancel();
     this.ctx?.close();
   }

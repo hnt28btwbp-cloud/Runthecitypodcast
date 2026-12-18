@@ -55,19 +55,15 @@ function setupView() {
   ready = true;
   const c = state.city;
   loadRoutes().catch(() => {});
-  const mins = Math.round(c.distanceKm * state.pace);
+  const lo = Math.round(c.distanceKm * 6), hi = Math.round(c.distanceKm * 10); // de 6' a 10' por km
   app.innerHTML = `
     <h1>${c.name}</h1><p class="sub">Circuito cerrado con guía turístico en tus auriculares.</p>
-    <h2>Ritmo</h2>
-    <div class="row"><button class="opt ${state.pace===6?'on':''}" data-p="6">6' / km</button>
-      <button class="opt ${state.pace===10?'on':''}" data-p="10">10' / km</button></div>
-    <div class="card"><div class="note">Tiempo estimado (${String(c.distanceKm).replace('.', ',')} km)</div><div class="big">${mins} min</div>
+    <div class="card"><div class="note">Tiempo estimado a tu ritmo (${String(c.distanceKm).replace('.', ',')} km)</div><div class="big">${lo}–${hi} min</div>
       <div class="note">${c.provisional ? 'Ruta provisional en pruebas: no la uses para navegar' : 'Circuito cerrado en ' + c.name}</div></div>
     <button id="go" ${state.accessToday ? '' : 'disabled'}>Iniciar run</button>
     <button class="ghost" id="demo">Probar audio</button><p class="note" id="dm"></p>
     <button class="ghost" id="out">‹ Volver a ${c.name}</button>
     <p class="note">Respeta las normas de circulación y presta atención al entorno.${c.warning ? ' ' + c.warning : ''}</p>`;
-  app.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { state.pace = +b.dataset.p; setupView(); });
   document.getElementById('go').onclick = runView;
   document.getElementById('demo').onclick = () => { document.getElementById('dm').textContent = new AudioEngine().demo(); };
   document.getElementById('out').onclick = () => cityView(c.slug);
@@ -88,7 +84,7 @@ function loadLeaflet() {
 
 async function runView() {
   const audio = new AudioEngine();
-  audio.unlock(); // dentro del toque en INICIAR RUN (iOS lo exige)
+  audio.unlock('audio/musica.mp3'); // dentro del toque en INICIAR RUN (iOS lo exige)
   await loadLeaflet();
   const data = await (await fetch(state.city.routeFile)).json();
   const track = data.track.map(([lat, lng]) => ({ lat, lng }));
@@ -104,6 +100,7 @@ async function runView() {
     <div class="card"><small class="note">Próximo punto</small><div id="next"></div>
       <div class="alert" id="alert"></div><div class="note" id="left"></div><div class="note warn" id="wl"></div></div>
     <div class="row"><button class="ghost" id="pp">Podcast ❚❚</button><button class="ghost" id="mp">Podcast: ON</button><button class="ghost" id="mg">Guía: ON</button></div>
+    <div class="row"><button class="ghost" id="mm">Música: ON</button></div>
     <button class="ghost" id="stop">TERMINAR</button>`;
   const $ = (id) => document.getElementById(id);
   const map = L.map('map', { zoomControl: false });
@@ -116,6 +113,11 @@ async function runView() {
 
   const startedAt = Date.now();
   let dist = 0, last = null, followed = false, wake = null;
+  const interludes = data.interludes || [], sched = [];
+  const schedule = (anchor) => { // programa los audios de relleno del tramo que empieza en este punto
+    sched.length = 0;
+    interludes.filter(i => i.after === anchor).sort((x, y) => x.atM - y.atM).forEach(i => sched.push({ ...i, at: dist + i.atM }));
+  };
   const nextName = () => progress.pois[progress.nextIndex]?.name || 'No quedan más puntos con audio';
   $('next').textContent = nextName();
   const ticker = setInterval(() => { $('t').textContent = mmss((Date.now() - startedAt) / 1000); }, 1000);
@@ -129,14 +131,17 @@ async function runView() {
   const handle = (e) => {
     const al = $('alert');
     if (e.type === 'poi_approach') { al.textContent = `Llegando a ${e.poi.name} (${e.distM} m)`; audio.say(`Llegando a ${e.poi.name}`); }
-    if (e.type === 'poi_enter') { al.textContent = `Estás en ${e.poi.name}`; $('next').textContent = nextName(); audio.play(e.poi.id, e.poi.script); }
+    if (e.type === 'poi_enter') { schedule(e.poi.id); al.textContent = `Estás en ${e.poi.name}`; $('next').textContent = nextName(); audio.play(e.poi.id, e.poi.script); }
     if (e.type === 'off_route') { al.textContent = `Te has desviado de la ruta (${e.distM} m)`; audio.say('Te has desviado de la ruta'); }
     if (e.type === 'back_on_route') { al.textContent = 'De vuelta en la ruta'; audio.say('De vuelta en la ruta'); }
   };
   $('pp').onclick = () => { $('pp').textContent = audio.togglePause() ? 'Podcast ▶' : 'Podcast ❚❚'; };
   $('mp').onclick = () => { const m = !audio.mutedPodcast; audio.setMutedPodcast(m); $('mp').textContent = 'Podcast: ' + (m ? 'OFF' : 'ON'); };
+  $('mm').onclick = () => { const m = !audio.mutedMusic; audio.setMutedMusic(m); $('mm').textContent = 'Música: ' + (m ? 'OFF' : 'ON'); };
   $('mg').onclick = () => { const m = !audio.mutedGuide; audio.setMutedGuide(m); $('mg').textContent = 'Guía: ' + (m ? 'OFF' : 'ON'); };
   audio.say('Empezamos. Respeta las normas de circulación y presta atención al entorno.' + (state.city.warning ? ' ' + state.city.warning : ''));
+  if (data.intro) audio.play(data.intro.id, data.intro.script);
+  schedule('start');
   const watchId = navigator.geolocation.watchPosition((pos) => {
     const { latitude: lat, longitude: lng, accuracy } = pos.coords, p = { lat, lng };
     me.setLatLng([lat, lng]).addTo(map);
@@ -146,11 +151,12 @@ async function runView() {
       else { const d = haversine(last, p); if (d >= 3) { if (d < 100) dist += d; last = p; } }
     }
     progress.update(p, accuracy).forEach(handle);
+    if (sched.length && dist >= sched[0].at && !audio.isBusy()) { const it = sched.shift(); audio.play(it.id, it.script); }
     const t = turns[ti];
     if (t && haversine(p, t.pt) <= 70) { audio.say(t.dir === 'vuelta' ? 'En unos 50 metros, da media vuelta' : `En unos 50 metros, gira a la ${t.dir}`); ti++; }
     if (!halfSaid && dist >= data.distanceM / 2) { halfSaid = true; audio.say('Has completado la mitad del recorrido'); }
     if (!twoKmSaid && data.distanceM - dist <= 2000 && dist > 1000) { twoKmSaid = true; audio.say('Quedan 2 kilómetros para terminar'); }
-    if (!finSaid && dist >= data.distanceM * 0.9 && haversine(p, track[track.length - 1]) <= 40) { finSaid = true; audio.say('Has completado el recorrido. ¡Buen trabajo!'); }
+    if (!finSaid && dist >= data.distanceM * 0.9 && haversine(p, track[track.length - 1]) <= 40) { finSaid = true; if (data.outro) audio.play(data.outro.id, data.outro.script); else audio.say('Has completado el recorrido. ¡Buen trabajo!'); }
     $('d').textContent = (dist / 1000).toFixed(2).replace('.', ',');
     $('p').textContent = paceStr(dist > 50 ? (Date.now() - startedAt) / 1000 / (dist / 1000) : NaN);
     $('left').textContent = `Quedan ≈ ${Math.max(0, (data.distanceM - dist) / 1000).toFixed(1).replace('.', ',')} km (aprox.)`;
@@ -168,7 +174,7 @@ async function runView() {
       const routeId = state.routes[0]?.id;
       if (routeId) {
         const { error } = await sb.from('runs').insert({ user_id: u.user.id, route_id: routeId, finished_at: new Date().toISOString(),
-          completed: dist >= data.distanceM * 0.9, distance_m: Math.round(dist), duration_s: secs, pace_min_per_km: state.pace });
+          completed: dist >= data.distanceM * 0.9, distance_m: Math.round(dist), duration_s: secs });
         saved = error ? 'No guardado: ' + error.message : 'Carrera guardada';
       }
     } catch (e) { saved = 'No guardado: ' + e.message; }
@@ -206,7 +212,7 @@ async function landingView() {
     <h2 id="cities">Ya puedes correr aquí</h2>
     ${c.live.map(x => `<article class="city"><h3>${x.name}<span class="tag">${x.tag || 'Beta'}</span></h3>
       <p class="sub">${x.tagline}</p>
-      <div class="facts"><span><b>${String(x.distanceKm).replace('.', ',')}</b>km</span><span><b>${x.minutes}</b>min a 6'/km</span><span><b>${x.pois.length}</b>puntos</span></div>
+      <div class="facts"><span><b>${String(x.distanceKm).replace('.', ',')}</b>km</span><span><b>${Math.round(x.distanceKm * 6)}–${Math.round(x.distanceKm * 10)}</b>min a tu ritmo</span><span><b>${x.pois.length}</b>puntos</span></div>
       <button data-city="${x.slug}">Ver ${x.name}</button></article>`).join('')}
     <h2>Próximamente</h2>
     <div class="chips">${c.soon.map(n => `<span>${n}</span>`).join('')}</div>
@@ -243,7 +249,7 @@ async function cityView(slug) {
   state.city = c;
   app.innerHTML = `<button class="mini ghost back" id="b">‹ Ciudades</button>
     <h1>${c.name}</h1><p class="sub">${c.region}</p>
-    <div class="facts"><span><b>${String(c.distanceKm).replace('.', ',')}</b>km</span><span><b>${c.minutes}</b>min a 6'/km</span><span><b>${c.pois.length}</b>puntos</span></div>
+    <div class="facts"><span><b>${String(c.distanceKm).replace('.', ',')}</b>km</span><span><b>${Math.round(c.distanceKm * 6)}–${Math.round(c.distanceKm * 10)}</b>min a tu ritmo</span><span><b>${c.pois.length}</b>puntos</span></div>
     <p>${c.summary}</p>
     <div class="card"><span class="note">${c.status}</span></div>
     <h2>Qué vas a recorrer</h2><ul class="pois">${c.pois.map(p => `<li>${p}</li>`).join('')}</ul>
