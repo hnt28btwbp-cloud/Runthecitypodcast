@@ -3,6 +3,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { RouteProgress, haversine } from './geofence.js';
 import { AudioEngine } from './audio.js';
 import { detectTurns } from './nav.js';
+import { splits, fastestKm, toGpx } from './stats.js';
 import * as cfg from './config.js';
 import { ROUTE_ART } from './art.js';
 
@@ -12,6 +13,7 @@ const sb = configured ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
 const state = { km: 5, pace: 6, routes: [], accessToday: false };
 let ready = false, currentUser = null, afterLogin = null;
 const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const today = () => new Date().toLocaleDateString('sv-SE'); // AAAA-MM-DD, hora local
 const fmtDay = (d) => new Date(d + 'T12:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
 let citiesCache = null;
@@ -113,6 +115,7 @@ async function runView() {
 
   const startedAt = Date.now();
   let dist = 0, last = null, followed = false, wake = null;
+  const rec = [], visited = new Set(); // recorrido grabado y puntos visitados
   const interludes = data.interludes || [], sched = [];
   const schedule = (anchor) => { // programa los audios de relleno del tramo que empieza en este punto
     sched.length = 0;
@@ -131,7 +134,7 @@ async function runView() {
   const handle = (e) => {
     const al = $('alert');
     if (e.type === 'poi_approach') { al.textContent = `Llegando a ${e.poi.name} (${e.distM} m)`; audio.say(`Llegando a ${e.poi.name}`); }
-    if (e.type === 'poi_enter') { schedule(e.poi.id); al.textContent = `Estás en ${e.poi.name}`; $('next').textContent = nextName(); audio.play(e.poi.id, e.poi.script); }
+    if (e.type === 'poi_enter') { schedule(e.poi.id); visited.add(e.poi.id); al.textContent = `Estás en ${e.poi.name}`; $('next').textContent = nextName(); audio.play(e.poi.id, e.poi.script); }
     if (e.type === 'off_route') { al.textContent = `Te has desviado de la ruta (${e.distM} m)`; audio.say('Te has desviado de la ruta'); }
     if (e.type === 'back_on_route') { al.textContent = 'De vuelta en la ruta'; audio.say('De vuelta en la ruta'); }
   };
@@ -147,8 +150,8 @@ async function runView() {
     me.setLatLng([lat, lng]).addTo(map);
     if (!followed) { map.setView([lat, lng], 16); followed = true; } else map.panTo([lat, lng]);
     if (accuracy <= 30) {
-      if (!last) last = p;
-      else { const d = haversine(last, p); if (d >= 3) { if (d < 100) dist += d; last = p; } }
+      if (!last) { last = p; rec.push({ lat, lng, t: pos.timestamp }); }
+      else { const d = haversine(last, p); if (d >= 3) { if (d < 100) { dist += d; rec.push({ lat, lng, t: pos.timestamp }); } last = p; } }
     }
     progress.update(p, accuracy).forEach(handle);
     if (sched.length && dist >= sched[0].at && !audio.isBusy()) { const it = sched.shift(); audio.play(it.id, it.script); }
@@ -167,25 +170,77 @@ async function runView() {
     navigator.geolocation.clearWatch(watchId); clearInterval(ticker); audio.stop();
     document.removeEventListener('visibilitychange', onVis); wake?.release?.();
     const secs = Math.round((Date.now() - startedAt) / 1000);
-    let saved = 'No guardado (¿ejecutaste 003_traza_utrera.sql?)';
+    const sp = splits(rec), fk = fastestKm(rec), completed = dist >= data.distanceM * 0.9;
+    const base = { finished_at: new Date().toISOString(), completed, distance_m: Math.round(dist), duration_s: secs };
+    let saved = 'No guardado (¿ejecutaste las migraciones 003 a 006 de Supabase?)';
     try {
       const { data: u } = await sb.auth.getUser();
       if (!state.routes[0]) await loadRoutes();
       const routeId = state.routes[0]?.id;
       if (routeId) {
-        const { error } = await sb.from('runs').insert({ user_id: u.user.id, route_id: routeId, finished_at: new Date().toISOString(),
-          completed: dist >= data.distanceM * 0.9, distance_m: Math.round(dist), duration_s: secs });
+        const full = { ...base, user_id: u.user.id, route_id: routeId, pois_visited: visited.size, fastest_km_s: fk ? Math.round(fk) : null,
+          track_json: rec.map(p => [+p.lat.toFixed(5), +p.lng.toFixed(5), p.t]) };
+        let { error } = await sb.from('runs').insert(full);
+        if (error && /column/i.test(error.message)) ({ error } = await sb.from('runs').insert({ ...base, user_id: u.user.id, route_id: routeId }));
         saved = error ? 'No guardado: ' + error.message : 'Carrera guardada';
       }
     } catch (e) { saved = 'No guardado: ' + e.message; }
-    app.innerHTML = `<h1>Run terminado</h1>
-      <div class="stats"><div><b>${(dist/1000).toFixed(2).replace('.', ',')}</b><small>km</small></div>
-      <div><b>${mmss(secs)}</b><small>Tiempo</small></div><div><b>${paceStr(dist > 50 ? secs / (dist / 1000) : NaN)}</b><small>Ritmo</small></div></div>
-      <p class="note">${saved}</p><button id="back">Volver al inicio</button>`;
-    document.getElementById('back').onclick = () => cityView(state.city.slug);
+    summaryView({ data, pois, rec, visited, secs, dist, sp, fk, completed, saved });
   };
 }
 
+async function summaryView(s) {
+  ready = true;
+  const c = state.city, date = today();
+  const km = (m) => (m / 1000).toFixed(2).replace('.', ',');
+  const avg = s.dist > 50 ? s.secs / (s.dist / 1000) : NaN;
+  app.innerHTML = `<h1>Run terminado</h1><p class="sub">${esc(c.name)}, ${fmtDay(date)}</p>
+    <div id="map"></div>
+    <div class="stats"><div><b>${km(s.dist)}</b><small>km</small></div><div><b>${mmss(s.secs)}</b><small>Tiempo</small></div><div><b>${paceStr(avg)}</b><small>Ritmo medio</small></div></div>
+    <div class="stats"><div><b>${s.fk ? paceStr(s.fk) : '--'}</b><small>Km más rápido</small></div>
+      <div><b>${s.visited.size}/${s.pois.length}</b><small>Puntos</small></div><div><b id="pos">--</b><small>Posición</small></div></div>
+    <h2>Puntos del recorrido</h2>
+    <ul class="pois">${s.pois.map(p => `<li>${s.visited.has(p.id) ? '✓' : '–'} ${esc(p.name)}</li>`).join('')}</ul>
+    ${s.sp.length ? `<h2>Parciales</h2><table class="rank">${s.sp.map(x => `<tr><td>${x.m === 1000 ? x.km : km(x.m) + ' km'}</td><td>${paceStr(x.s / (x.m / 1000))}</td><td>${mmss(x.s)}</td></tr>`).join('')}</table>` : ''}
+    <h2>Ranking</h2><div class="card" id="rank">Cargando…</div>
+    <h2>Tu actividad</h2>
+    <button id="dl" ${s.rec.length < 2 ? 'disabled' : ''}>Descargar GPX para Strava</button>
+    <button class="ghost" id="sh" style="display:none">Compartir archivo</button>
+    <p class="note">${esc(s.saved)}. Strava admite archivos GPX de hasta 25 MB: súbelo en strava.com/upload/select desde el navegador.</p>
+    <button class="ghost" id="back">Volver</button>`;
+  try {
+    const map = L.map('map');
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, className: 'dark-tiles', attribution: '© OpenStreetMap' }).addTo(map);
+    const ref = L.polyline(s.data.track, { color: '#4C7BE0', weight: 3, opacity: .6 }).addTo(map);
+    const mine = s.rec.length > 1 ? L.polyline(s.rec.map(p => [p.lat, p.lng]), { color: '#E3B04B', weight: 5 }).addTo(map) : null;
+    s.pois.forEach(p => L.circleMarker([p.location.lat, p.location.lng], { radius: 7, color: '#fff', fillColor: s.visited.has(p.id) ? '#E3B04B' : '#555', fillOpacity: 1 }).bindTooltip(p.name).addTo(map));
+    map.fitBounds((mine || ref).getBounds(), { padding: [20, 20] });
+  } catch { $('map').style.display = 'none'; }
+  const name = `${c.name}, Run the City`, fname = `run-the-city-${c.slug}-${date}.gpx`;
+  const blob = new Blob([toGpx(s.rec, name)], { type: 'application/gpx+xml' });
+  $('dl').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fname; document.body.appendChild(a); a.click(); a.remove(); };
+  const file = new File([blob], fname, { type: 'application/gpx+xml' });
+  if (s.rec.length > 1 && navigator.canShare?.({ files: [file] })) { $('sh').style.display = 'block'; $('sh').onclick = () => navigator.share({ files: [file], title: name }).catch(() => {}); }
+  $('back').onclick = () => cityView(c.slug);
+  let alias = '';
+  try { const { data: pr } = await sb.from('profiles').select('display_name').eq('id', currentUser).maybeSingle(); alias = pr?.display_name || ''; } catch { /* sin perfil todavía */ }
+  const renderRank = async () => {
+    const { data: rows, error } = await sb.rpc('leaderboard', { p_slug: c.routeSlug });
+    if (error) { $('rank').textContent = 'Ranking no disponible (¿ejecutaste 006_resumen_y_ranking.sql?)'; return; }
+    const me = rows.find(r => r.is_me);
+    const row = (r) => `<tr class="${r.is_me ? 'me' : ''}"><td>${r.pos}</td><td>${esc(r.alias)}</td><td>${mmss(r.duration_s)}</td></tr>`;
+    $('rank').innerHTML = (rows.length ? `<table class="rank">${rows.slice(0, 10).map(row).join('')}${me && me.pos > 10 ? '<tr><td colspan="3">…</td></tr>' + row(me) : ''}</table>` : '<p class="note">Todavía no hay tiempos: puedes ser la primera persona.</p>') +
+      `<input id="alias" maxlength="24" placeholder="Tu alias en el ranking" value="${esc(alias)}"><button class="ghost" id="sa">Guardar alias</button>` +
+      (s.completed ? '' : '<p class="note">Para entrar en el ranking hay que completar el circuito (al menos el 90 % del recorrido).</p>');
+    if (me) $('pos').textContent = '#' + me.pos;
+    $('sa').onclick = async () => {
+      const v = $('alias').value.trim().slice(0, 24); if (!v) return;
+      const { error: e2 } = await sb.from('profiles').upsert({ id: currentUser, display_name: v });
+      if (!e2) { alias = v; renderRank(); }
+    };
+  };
+  renderRank();
+}
 
 function topBar() {
   return `<div class="top"><span class="logo">Run the City</span><button class="mini ghost" id="auth">${currentUser ? 'Salir' : 'Entrar'}</button></div>`;
