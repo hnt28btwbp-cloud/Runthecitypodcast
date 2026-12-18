@@ -96,7 +96,7 @@ async function runView() {
   const provisional = !!data.provisional; // ruta esquemática: sin avisos de giro ni de desvío
   const progress = new RouteProgress(pois, provisional ? [] : track);
   const turns = provisional ? [] : detectTurns(track);
-  let ti = 0, halfSaid = false, twoKmSaid = false;
+  let ti = 0, halfSaid = false, twoKmSaid = false, finSaid = false;
   app.innerHTML = `${provisional ? '<p class="note warn">Ruta provisional: sin avisos de giro ni de desvío.</p>' : ''}
     <div id="map"></div>
     <div class="stats"><div><b id="t">00:00</b><small>Tiempo</small></div>
@@ -150,6 +150,7 @@ async function runView() {
     if (t && haversine(p, t.pt) <= 70) { audio.say(t.dir === 'vuelta' ? 'En unos 50 metros, da media vuelta' : `En unos 50 metros, gira a la ${t.dir}`); ti++; }
     if (!halfSaid && dist >= data.distanceM / 2) { halfSaid = true; audio.say('Has completado la mitad del recorrido'); }
     if (!twoKmSaid && data.distanceM - dist <= 2000 && dist > 1000) { twoKmSaid = true; audio.say('Quedan 2 kilómetros para terminar'); }
+    if (!finSaid && dist >= data.distanceM * 0.9 && haversine(p, track[track.length - 1]) <= 40) { finSaid = true; audio.say('Has completado el recorrido. ¡Buen trabajo!'); }
     $('d').textContent = (dist / 1000).toFixed(2).replace('.', ',');
     $('p').textContent = paceStr(dist > 50 ? (Date.now() - startedAt) / 1000 / (dist / 1000) : NaN);
     $('left').textContent = `Quedan ≈ ${Math.max(0, (data.distanceM - dist) / 1000).toFixed(1).replace('.', ',')} km (aprox.)`;
