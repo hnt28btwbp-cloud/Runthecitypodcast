@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Colocar puntos · Run the City</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<style>
+body{margin:0;background:#0F1424;color:#F3EFE6;font:16px/1.4 -apple-system,system-ui,sans-serif;padding:16px;max-width:520px;margin:auto}
+#map{height:55vh;border-radius:14px;margin:8px 0}
+button{width:100%;padding:15px;margin:8px 0;border:0;border-radius:14px;font:700 17px system-ui;background:#E3B04B;color:#1a1405}
+textarea{display:none;width:100%;background:#171D33;color:#F3EFE6;border:1.5px solid #2c3556;border-radius:12px;padding:10px;font:12px ui-monospace,monospace}
+a{color:#4C7BE0}li{padding:3px 0}
+</style></head><body>
+<h2>Colocar los puntos del podcast</h2>
+<p style="color:#8E97B3">Toca el mapa donde está cada punto de interés y ponle nombre. Se ajustan solos a la ruta si están a menos de 40 m.</p>
+<div id="map"></div>
+<ol id="list"></ol>
+<button id="copy">Copiar puntos</button><p id="st" style="color:#8E97B3"></p><textarea id="raw" rows="6"></textarea>
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script type="module" src="puntos.js"></script>
+</body></html>
