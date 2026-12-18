@@ -28,7 +28,7 @@
    "region": "Maspalomas",
    "tagline": "Charca, faro y costa de Maspalomas",
    "summary": "Circuito cerrado por las calles y el paseo de Maspalomas hasta el faro y Meloneras, con salida y llegada en el mismo punto.",
-   "status": "En pruebas: la ruta sigue las calles y los puntos ya están colocados. Los audios del podcast llegarán más adelante.",
+   "status": "En pruebas: la ruta sigue las calles y los puntos ya están colocados. El podcast suena por ahora con la voz del navegador.",
    "distanceKm": 7.5,
    "minutes": 45,
    "price": null,
@@ -41,7 +41,7 @@
     "Faro de Maspalomas",
     "Punta Mujeres",
     "Playa de Meloneras",
-    "Monumento a la Constitución"
+    "Plaza de la Constitución"
    ]
   }
  ],
