@@ -5,11 +5,12 @@ const SILENCE = 'data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfA
 export class AudioEngine {
   constructor() {
     this.ctx = null; this.gain = null; this.el = new Audio(); this.el.preload = 'auto';
-    this.mutedGuide = false; this.mutedPodcast = false;
-    this.queue = []; this.busy = null; this.speaking = false; // busy: 'guide' | 'narr' | null
-    this.pending = null; this.narr = null; this.narrPaused = false; this.onMissing = null;
+    this.mutedGuide = false; this.mutedPodcast = false; this.mutedMusic = false;
+    this.queue = []; this.busy = null; this.speaking = false; this.hold = false; this.fails = 0; // busy: 'guide' | 'narr' | null
+    this.pending = null; this.narr = null; this.narrPaused = false; this.onMissing = null; this.onError = null;
   }
-  unlock(musicUrl) { // llamar DENTRO de un toque del usuario (requisito de iOS)
+  // Llamar DENTRO de un toque del usuario (iOS bloquea después cualquier audio que no haya sido "desbloqueado" así).
+  unlock(musicUrl, firstPhrase) {
     if (!this.keep) { this.keep = new Audio(SILENCE); this.keep.loop = true; }
     this.keep.play().catch(() => {});
     if (!this.ctx) {
@@ -20,6 +21,8 @@ export class AudioEngine {
       this.gain.connect(this.ctx.destination);
     }
     this.ctx.resume();
+    // desbloquea el reproductor del podcast: lo arranca en silencio dentro del toque y lo pausa
+    this.el.src = SILENCE; this.el.play().then(() => this.el.pause()).catch(() => {});
     if (musicUrl && !this.music) { // música de fondo (opcional): si no existe el archivo, simplemente no suena
       this.music = new Audio(musicUrl); this.music.loop = true; this.music.preload = 'auto';
       this.musicGain = this.ctx.createGain(); this.musicGain.gain.value = 0;
@@ -27,11 +30,14 @@ export class AudioEngine {
       this.music.play().then(() => { this.musicOn = true; }).catch(() => { this.musicOn = false; });
       this.tick = setInterval(() => this._musicTick(), 300);
     }
-    if ('speechSynthesis' in window) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); }
+    if ('speechSynthesis' in window) {
+      if (firstPhrase) this.say(firstPhrase); // una frase real dentro del toque desbloquea la voz para todas las siguientes
+      else { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); }
+    }
   }
-  isBusy() { return !!(this.busy || this.queue.length || this.pending || this.narr || (!this.el.paused && !this.el.ended)); }
+  isBusy() { return !!(this.hold || this.busy || this.queue.length || this.pending || this.narr || (!this.el.paused && !this.el.ended)); }
   _musicTick() { // la música baja cuando habla algo y sube cuando hay silencio
-    if (!this.musicOn || !this.ctx) return;
+    if (!this.musicOn || !this.ctx || this.hold) return;
     const target = this.mutedMusic ? 0 : this.isBusy() ? 0.08 : 0.3;
     this.musicGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.4);
   }
@@ -44,16 +50,26 @@ export class AudioEngine {
   }
   _speak(text, done) {
     const u = new SpeechSynthesisUtterance(text); u.lang = 'es-ES'; u.rate = 1.0;
-    let fin = false; const end = (ok) => { if (!fin) { fin = true; done(ok); } };
-    u.onend = () => end(true); u.onerror = () => end(false);
+    let fin = false; const end = (ok, real) => { if (!fin) { fin = true; done(ok, real); } };
+    u.onend = () => end(true, false);
+    u.onerror = (ev) => {
+      const er = ev && ev.error, real = !!er && er !== 'canceled' && er !== 'interrupted';
+      if (real) { this.lastError = er; this.onError?.(er); }
+      end(false, real);
+    };
+    this.ctx?.resume?.();
     speechSynthesis.speak(u);
   }
   _pump() { // la guía siempre va primero; luego la narración; luego el archivo de audio
-    if (!('speechSynthesis' in window) || this.busy) return;
+    if (!('speechSynthesis' in window) || this.busy || this.hold) return;
     const text = this.queue.shift();
     if (text) {
       this.busy = 'guide'; this.speaking = true; this.setGain(this.mutedPodcast ? 0 : 0.2, 0.2);
-      this._speak(text, () => { this.busy = null; this._pump(); });
+      this._speak(text, (ok, real) => {
+        this.busy = null;
+        if (!ok && !real && this.hold) this.queue.unshift(text); // interrumpida por una pausa: se repite al continuar
+        this._pump();
+      });
       return;
     }
     if (this.speaking) { this.speaking = false; this.setGain(this.level(), 1.5); } // el podcast sube poco a poco
@@ -61,7 +77,12 @@ export class AudioEngine {
     if (n && !this.narrPaused && !this.mutedPodcast) {
       if (n.i >= n.s.length) { this.narr = null; this._flush(); return; }
       const idx = n.i; this.busy = 'narr';
-      this._speak(n.s[idx], (ok) => { this.busy = null; if (ok) n.i = idx + 1; this._pump(); });
+      this._speak(n.s[idx], (ok, real) => {
+        this.busy = null;
+        if (ok) { n.i = idx + 1; this.fails = 0; }
+        else if (real && ++this.fails > 2) { this.narr = null; this.fails = 0; } // no reintentar sin fin si el navegador bloquea la voz
+        this._pump();
+      });
       return;
     }
     this._flush();
@@ -73,24 +94,25 @@ export class AudioEngine {
   }
   narrate(text) { // canal PODCAST con voz del navegador
     this.narr = { s: text.match(/[^.!?]+[.!?]+/g)?.map(x => x.trim()) || [text], i: 0 };
-    this.narrPaused = false;
+    this.narrPaused = false; this.fails = 0;
     if (this.busy === 'narr') speechSynthesis.cancel(); else this._pump();
   }
   play(id, text) { // intenta audio/<id>.mp3, luego .m4a; si no hay archivo, narra el guion con la voz del navegador
     this.narr = null; this.pending = { urls: [`audio/${id}.mp3`, `audio/${id}.m4a`], text };
-    if (!this.busy) this._flush(); else if (this.busy === 'narr') speechSynthesis.cancel();
+    if (!this.busy && !this.hold) this._flush(); else if (this.busy === 'narr') speechSynthesis.cancel();
   }
   _flush() {
-    const p = this.pending; if (!p || this.busy) return;
+    const p = this.pending; if (!p || this.busy || this.hold) return;
     this.pending = null; const urls = [...p.urls]; const token = (this.token = (this.token || 0) + 1);
-    const giveUp = () => { if (token !== this.token) return; if (p.text) this.narrate(p.text); else this.onMissing?.(p.urls[0]); };
+    const giveUp = (why) => { if (token !== this.token) return; if (why) this.onError?.(why); if (p.text) this.narrate(p.text); else this.onMissing?.(p.urls[0]); };
     const tryNext = async () => { // comprueba si el archivo existe antes de reproducirlo
       if (token !== this.token) return;
       const url = urls.shift(); let ok = false;
       try { ok = (await fetch(url, { method: 'HEAD' })).ok; } catch { /* sin red */ }
       if (token !== this.token) return;
       if (!ok) return urls.length ? tryNext() : giveUp();
-      this.el.src = url; this.el.play().catch(giveUp);
+      this.ctx?.resume?.();
+      this.el.src = url; this.el.play().catch((e) => giveUp(e && e.name === 'NotAllowedError' ? 'not-allowed' : ''));
     };
     tryNext();
   }
@@ -109,12 +131,24 @@ export class AudioEngine {
     if (this.el.paused) { this.el.play().catch(() => {}); return false; }
     this.el.pause(); return true;
   }
+  pauseAll() { // pausa total (por ejemplo, al hacer una foto): voz, podcast y música
+    if (this.hold) return; this.hold = true;
+    this.wasPlaying = !this.el.paused; this.el.pause();
+    this.musicWas = !!this.music && !this.music.paused; this.music?.pause();
+    if ('speechSynthesis' in window) speechSynthesis.cancel();
+  }
+  resumeAll() {
+    if (!this.hold) return; this.hold = false;
+    this.ctx?.resume?.();
+    if (this.wasPlaying) this.el.play().catch(() => {});
+    if (this.musicWas) this.music.play().catch(() => {});
+    this._pump();
+  }
   demo() { // tono (hace de podcast) + voz: la voz baja el tono y este se recupera
-    this.unlock();
+    this.unlock(null, 'Probando el audio. Este sonido hace de podcast.');
     const osc = this.ctx.createOscillator(), g = this.ctx.createGain();
     osc.frequency.value = 330; g.gain.value = 0.2; osc.connect(g).connect(this.gain);
     this.setGain(1, 0.1); osc.start();
-    this.say('Probando el audio. Este sonido hace de podcast.');
     setTimeout(() => this.say('Dentro de cien metros, gira a la derecha.'), 6000);
     setTimeout(() => { osc.stop(); this.stop(); }, 14000);
     return 'speechSynthesis' in window

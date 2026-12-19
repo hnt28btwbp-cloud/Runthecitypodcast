@@ -19,7 +19,9 @@ export async function makeCard({ brand, cityName, dateText, rec, routeTrack, poi
   const post = format === 'post', W = 1080, H = post ? 1350 : 1920;
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const g = c.getContext('2d');
-  try { await document.fonts.load('800 80px "Barlow Condensed"'); await document.fonts.load('600 40px Barlow'); } catch { /* sin fuentes: se usan las del sistema */ }
+  try { // las fuentes tienen como máximo 1,5 s: si no llegan, se usan las del sistema
+    await Promise.race([Promise.all([document.fonts.load('800 80px "Barlow Condensed"'), document.fonts.load('600 40px Barlow')]), new Promise(r => setTimeout(r, 1500))]);
+  } catch { /* sin fuentes */ }
   const HEAD = '"Barlow Condensed","Arial Narrow",Impact,sans-serif', BODY = 'Barlow,-apple-system,Helvetica,Arial,sans-serif';
   const bg = g.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#171D33'); bg.addColorStop(1, '#0F1424');
   g.fillStyle = bg; g.fillRect(0, 0, W, H);
@@ -64,5 +66,5 @@ export async function makeCard({ brand, cityName, dateText, rec, routeTrack, poi
   g.fillStyle = '#8E97B3'; g.font = `600 32px ${BODY}`;
   g.fillText((brand.url || '').replace(/^https?:\/\//, '').replace(/\/$/, ''), 80, fy + 46);
   g.fillText((brand.hashtags || []).map(t => '#' + t).join('  '), 80, fy + 90);
-  return new Promise(res => c.toBlob(res, 'image/png'));
+  return new Promise((res, rej) => { try { c.toBlob(b => (b ? res(b) : rej(new Error('el navegador no pudo crear la imagen'))), 'image/png'); } catch (e) { rej(e); } });
 }
