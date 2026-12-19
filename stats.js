@@ -39,11 +39,12 @@ export function fastestKm(pts) { // la mejor ventana de 1.000 m seguidos (no sol
 }
 
 const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]));
-export function toGpx(pts, name) { // GPX 1.1 con hora en cada punto, como pide Strava
+export function toGpx(pts, name, opts = {}) { // GPX 1.1 con hora en cada punto, como pide Strava
   const iso = (t) => new Date(t).toISOString();
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Run the City" xmlns="http://www.topografix.com/GPX/1/1">\n` +
-    `<metadata><name>${esc(name)}</name>${pts.length ? `<time>${iso(pts[0].t)}</time>` : ''}</metadata>\n` +
-    `<trk><name>${esc(name)}</name><type>running</type><trkseg>\n` +
+  const desc = opts.desc ? `<desc>${esc(opts.desc)}</desc>` : '';
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="${esc(opts.creator || 'Run the City')}" xmlns="http://www.topografix.com/GPX/1/1">\n` +
+    `<metadata><name>${esc(name)}</name>${desc}${pts.length ? `<time>${iso(pts[0].t)}</time>` : ''}</metadata>\n` +
+    `<trk><name>${esc(name)}</name>${desc}<type>running</type><trkseg>\n` +
     pts.map(p => `<trkpt lat="${p.lat.toFixed(6)}" lon="${p.lng.toFixed(6)}"><time>${iso(p.t)}</time></trkpt>`).join('\n') +
     `\n</trkseg></trk></gpx>\n`;
 }

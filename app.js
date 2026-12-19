@@ -4,6 +4,7 @@ import { RouteProgress, haversine } from './geofence.js';
 import { AudioEngine } from './audio.js';
 import { detectTurns } from './nav.js';
 import { splits, fastestKm, toGpx } from './stats.js';
+import { makeCard, caption } from './share.js';
 import * as cfg from './config.js';
 import { ROUTE_ART } from './art.js';
 
@@ -17,6 +18,8 @@ const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt
 const today = () => new Date().toLocaleDateString('sv-SE'); // AAAA-MM-DD, hora local
 const fmtDay = (d) => new Date(d + 'T12:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
 let citiesCache = null;
+let brandCache = null;
+const getBrand = async () => (brandCache ||= await (await fetch('data/brand.json')).json());
 const getCities = async () => (citiesCache ||= await (await fetch('data/cities.json')).json());
 const REAL_KM = { 5: 6.6, 10: 10 }; // el circuito de "5 km" mide 6,6 km reales
 const estMinutes = () => Math.round(REAL_KM[state.km] * state.pace);
@@ -191,10 +194,10 @@ async function runView() {
 
 async function summaryView(s) {
   ready = true;
-  const c = state.city, date = today();
+  const c = state.city, date = today(), brand = await getBrand();
   const km = (m) => (m / 1000).toFixed(2).replace('.', ',');
   const avg = s.dist > 50 ? s.secs / (s.dist / 1000) : NaN;
-  app.innerHTML = `<h1>Run terminado</h1><p class="sub">${esc(c.name)}, ${fmtDay(date)}</p>
+  app.innerHTML = `<div class="top"><span class="logo">${esc(brand.name)}</span></div><h1>Run terminado</h1><p class="sub">${esc(c.name)}, ${fmtDay(date)}</p>
     <div id="map"></div>
     <div class="stats"><div><b>${km(s.dist)}</b><small>km</small></div><div><b>${mmss(s.secs)}</b><small>Tiempo</small></div><div><b>${paceStr(avg)}</b><small>Ritmo medio</small></div></div>
     <div class="stats"><div><b>${s.fk ? paceStr(s.fk) : '--'}</b><small>Km más rápido</small></div>
@@ -203,10 +206,16 @@ async function summaryView(s) {
     <ul class="pois">${s.pois.map(p => `<li>${s.visited.has(p.id) ? '✓' : '–'} ${esc(p.name)}</li>`).join('')}</ul>
     ${s.sp.length ? `<h2>Parciales</h2><table class="rank">${s.sp.map(x => `<tr><td>${x.m === 1000 ? x.km : km(x.m) + ' km'}</td><td>${paceStr(x.s / (x.m / 1000))}</td><td>${mmss(x.s)}</td></tr>`).join('')}</table>` : ''}
     <h2>Ranking</h2><div class="card" id="rank">Cargando…</div>
+    <h2>Compártelo</h2>
+    <button id="ig">Compartir en Instagram (historia)</button>
+    <button class="ghost" id="ig2">Imagen para publicación (4:5)</button>
+    <button class="ghost" id="cp">Copiar texto para el pie de foto</button>
+    <p class="note" id="sm"></p>
     <h2>Tu actividad</h2>
     <button id="dl" ${s.rec.length < 2 ? 'disabled' : ''}>Descargar GPX para Strava</button>
     <button class="ghost" id="sh" style="display:none">Compartir archivo</button>
     <p class="note">${esc(s.saved)}. Strava admite archivos GPX de hasta 25 MB: súbelo en strava.com/upload/select desde el navegador.</p>
+    <p class="note" style="text-align:center">${esc(brand.name)}: ${esc(brand.tagline)}</p>
     <button class="ghost" id="back">Volver</button>`;
   try {
     const map = L.map('map');
@@ -216,12 +225,34 @@ async function summaryView(s) {
     s.pois.forEach(p => L.circleMarker([p.location.lat, p.location.lng], { radius: 7, color: '#fff', fillColor: s.visited.has(p.id) ? '#E3B04B' : '#555', fillOpacity: 1 }).bindTooltip(p.name).addTo(map));
     map.fitBounds((mine || ref).getBounds(), { padding: [20, 20] });
   } catch { $('map').style.display = 'none'; }
-  const name = `${c.name}, Run the City`, fname = `run-the-city-${c.slug}-${date}.gpx`;
-  const blob = new Blob([toGpx(s.rec, name)], { type: 'application/gpx+xml' });
+  const name = `${brand.name} · ${c.name}`, fname = `run-the-city-${c.slug}-${date}.gpx`;
+  const blob = new Blob([toGpx(s.rec, name, { creator: brand.name, desc: `Corrido con ${brand.name}: ${brand.tagline}. ${brand.url}` })], { type: 'application/gpx+xml' });
   $('dl').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fname; document.body.appendChild(a); a.click(); a.remove(); };
   const file = new File([blob], fname, { type: 'application/gpx+xml' });
   if (s.rec.length > 1 && navigator.canShare?.({ files: [file] })) { $('sh').style.display = 'block'; $('sh').onclick = () => navigator.share({ files: [file], title: name }).catch(() => {}); }
   $('back').onclick = () => cityView(c.slug);
+  const stats = { km: km(s.dist), time: mmss(s.secs), pace: paceStr(avg), fastest: s.fk ? paceStr(s.fk) : '', visited: s.visited.size, total: s.pois.length };
+  const cap = caption({ brand, city: c.name, km: stats.km, time: stats.time, pace: stats.pace, fastest: stats.fastest, visited: stats.visited, total: stats.total });
+  const copyCap = async () => { try { await navigator.clipboard.writeText(cap); return true; } catch { return false; } };
+  $('cp').onclick = async () => { $('sm').textContent = (await copyCap()) ? 'Texto copiado: pégalo en el pie de foto.' : 'No se pudo copiar automáticamente:\n' + cap; };
+  const shareImg = async (format) => {
+    $('sm').textContent = 'Creando la imagen…';
+    const copied = await copyCap();
+    try {
+      const img = await makeCard({ brand, cityName: c.name, dateText: fmtDay(date), rec: s.rec, routeTrack: s.data.track, stats, format,
+        pois: s.pois.map(p => ({ lat: p.location.lat, lng: p.location.lng, visited: s.visited.has(p.id) })) });
+      const f = new File([img], `run-the-city-${date}.png`, { type: 'image/png' });
+      if (navigator.canShare?.({ files: [f] })) {
+        $('sm').textContent = copied ? 'Elige Instagram. El texto ya está copiado: pégalo en el pie de foto.' : 'Elige Instagram.';
+        await navigator.share({ files: [f] }).catch(() => {});
+      } else {
+        const a = document.createElement('a'); a.href = URL.createObjectURL(img); a.download = f.name; document.body.appendChild(a); a.click(); a.remove();
+        $('sm').textContent = 'Imagen descargada: súbela a Instagram desde tu galería.';
+      }
+    } catch (e) { $('sm').textContent = 'No se pudo crear la imagen: ' + e.message; }
+  };
+  $('ig').onclick = () => shareImg('story');
+  $('ig2').onclick = () => shareImg('post');
   let alias = '';
   try { const { data: pr } = await sb.from('profiles').select('display_name').eq('id', currentUser).maybeSingle(); alias = pr?.display_name || ''; } catch { /* sin perfil todavía */ }
   const renderRank = async () => {
@@ -243,7 +274,7 @@ async function summaryView(s) {
 }
 
 function topBar() {
-  return `<div class="top"><span class="logo">Run the City</span><button class="mini ghost" id="auth">${currentUser ? 'Salir' : 'Entrar'}</button></div>`;
+  return `<div class="top"><span class="logo">Run the City Podcast</span><button class="mini ghost" id="auth">${currentUser ? 'Salir' : 'Entrar'}</button></div>`;
 }
 function bindAuth() {
   $('auth').onclick = () => (currentUser ? sb.auth.signOut() : loginView());
