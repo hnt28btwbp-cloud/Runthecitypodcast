@@ -5,6 +5,7 @@ import { AudioEngine } from './audio.js';
 import { detectTurns } from './nav.js';
 import { splits, fastestKm, toGpx } from './stats.js';
 import { makeCard, caption } from './share.js';
+import { stampSvg, stampDate, globeSvg } from './stamps.js';
 import * as cfg from './config.js';
 import { ROUTE_ART } from './art.js';
 
@@ -58,6 +59,7 @@ async function loadRoutes() {
 
 function setupView() {
   ready = true;
+  navigator.geolocation?.getCurrentPosition(() => {}, () => {}, { maximumAge: 60000, timeout: 10000 }); // pide el permiso de ubicación ahora, no en mitad de la voz
   const c = state.city;
   loadRoutes().catch(() => {});
   const lo = Math.round(c.distanceKm * 6), hi = Math.round(c.distanceKm * 10); // de 6' a 10' por km
@@ -85,6 +87,18 @@ function loadLeaflet() {
     s.onload = ok; s.onerror = () => fail(new Error('No se pudo cargar el mapa (Leaflet)'));
     document.head.appendChild(s);
   });
+}
+
+async function deleteRun(id, photoMeta) { // borra la carrera y sus fotos
+  const paths = (photoMeta || []).map(p => p.path).filter(Boolean);
+  if (paths.length) await sb.storage.from('run-photos').remove(paths);
+  const { error } = await sb.from('runs').delete().eq('id', id);
+  return error;
+}
+function confirmDelete(box, onYes) { // confirmación dentro de la propia pantalla
+  box.innerHTML = `<p>¿Eliminar esta carrera? También se borrarán sus fotos y notas.</p><div class="row"><button id="cy">Sí, eliminar</button><button class="ghost" id="cn">Cancelar</button></div>`;
+  box.querySelector('#cn').onclick = () => { box.innerHTML = ''; };
+  box.querySelector('#cy').onclick = async () => { box.querySelector('#cy').disabled = true; await onYes(); };
 }
 
 async function shrink(file, max = 1600) { // reduce la foto para que ocupe poco al guardarla
@@ -122,6 +136,7 @@ async function runView() {
     <div class="row"><button class="ghost" id="pp">Podcast ❚❚</button><button class="ghost" id="mp">Podcast: ON</button><button class="ghost" id="mg">Guía: ON</button></div>
     <div class="row"><button class="ghost" id="mm">Música: ON</button><button class="ghost" id="cam">📷 Foto</button></div>
     <input type="file" id="shot" accept="image/*" capture="environment" style="display:none">
+    <details class="note"><summary>Diagnóstico de audio</summary><pre id="dg" style="white-space:pre-wrap;font-size:12px;margin:6px 0"></pre></details>
     <button class="ghost" id="stop">TERMINAR</button>`;
   const $ = (id) => document.getElementById(id);
   const map = L.map('map', { zoomControl: false });
@@ -151,6 +166,7 @@ async function runView() {
   const onVis = () => { if (document.visibilityState === 'visible') { audio.ctx?.resume?.(); if ('wakeLock' in navigator) getWake(); } };
   document.addEventListener('visibilitychange', onVis);
 
+  audio.onLog = () => { $('dg').textContent = audio.log.slice(-8).join('\n'); };
   audio.onMissing = () => { $('alert').textContent += ' · Audio de este punto en preparación'; };
   audio.onError = (er) => { $('alert').textContent = `Audio bloqueado por el navegador (${er}). Toca «Activar audio».`; $('au').style.display = 'block'; };
   if (audio.lastError) audio.onError(audio.lastError);
@@ -210,41 +226,54 @@ async function runView() {
   }, (err) => { $('alert').textContent = 'GPS: ' + err.message; },
   { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 });
 
-  $('stop').onclick = async () => {
+  let stopping = false;
+  $('stop').onclick = () => {
+    if (stopping) return; stopping = true; // si se toca varias veces, solo cuenta una
     navigator.geolocation.clearWatch(watchId); clearInterval(ticker); audio.stop();
     document.removeEventListener('visibilitychange', onVis); wake?.release?.();
     const secs = Math.round(elapsedMs() / 1000);
     const sp = splits(rec), fk = fastestKm(rec), completed = dist >= data.distanceM * 0.9;
-    const base = { finished_at: new Date().toISOString(), completed, distance_m: Math.round(dist), duration_s: secs };
-    const runId = crypto.randomUUID();
-    let saved = 'No guardado (¿ejecutaste las migraciones 003 a 007 de Supabase?)', savedId = null;
-    try {
-      const { data: u } = await sb.auth.getUser();
-      if (!state.routes[0]) await loadRoutes();
-      const routeId = state.routes[0]?.id;
-      if (routeId) {
-        const full = { id: runId, ...base, user_id: u.user.id, route_id: routeId, pois_visited: visited.size, fastest_km_s: fk ? Math.round(fk) : null,
-          track_json: rec.map(p => [+p.lat.toFixed(5), +p.lng.toFixed(5), p.t]) };
-        let { error } = await sb.from('runs').insert(full);
-        if (error && /column/i.test(error.message)) ({ error } = await sb.from('runs').insert({ id: runId, ...base, user_id: u.user.id, route_id: routeId }));
-        if (error) saved = 'No guardado: ' + error.message;
-        else {
-          savedId = runId; saved = 'Carrera guardada en tu pasaporte';
-          if (photos.length) {
-            const meta = [];
-            for (let i = 0; i < photos.length; i++) {
-              const path = `${u.user.id}/${runId}/${i + 1}.jpg`;
-              const { error: pe } = await sb.storage.from('run-photos').upload(path, photos[i].blob, { contentType: 'image/jpeg' });
-              if (!pe) meta.push({ path, lat: photos[i].lat, lng: photos[i].lng, t: photos[i].t });
+    const ctx = { city: state.city, data, pois, rec, visited, secs, dist, sp, fk, completed, date: today(), comment: '',
+      photos: photos.map(p => ({ url: URL.createObjectURL(p.blob), lat: p.lat, lng: p.lng })) };
+    const kmTxt = (dist / 1000).toFixed(2).replace('.', ',');
+    app.innerHTML = `<div class="top"><span class="logo">Run the City Podcast</span></div><h1>Run terminado</h1><p class="sub">${esc(state.city.name)}</p>
+      <div class="stats"><div><b>${kmTxt}</b><small>km</small></div><div><b>${mmss(secs)}</b><small>Tiempo</small></div><div><b>${paceStr(dist > 50 ? secs / (dist / 1000) : NaN)}</b><small>Ritmo</small></div></div>
+      ${dist < 500 ? '<p class="note warn">Es una carrera muy corta (menos de 500 m).</p>' : ''}
+      <p>¿Quieres guardarla en tu pasaporte?</p>
+      <button id="sv">Guardar en mi pasaporte</button><button class="ghost" id="ns">No guardar</button>`;
+    $('ns').onclick = () => summaryView({ ...ctx, saved: 'No se ha guardado en tu pasaporte', runId: null });
+    $('sv').onclick = async () => {
+      $('sv').disabled = true; $('ns').disabled = true; $('sv').textContent = 'Guardando…';
+      const base = { finished_at: new Date().toISOString(), completed, distance_m: Math.round(dist), duration_s: secs };
+      const runId = crypto.randomUUID();
+      let saved = 'No guardado (¿ejecutaste las migraciones 003 a 008 de Supabase?)', savedId = null;
+      try {
+        const { data: u } = await sb.auth.getUser();
+        if (!state.routes[0]) await loadRoutes();
+        const routeId = state.routes[0]?.id;
+        if (routeId) {
+          const full = { id: runId, ...base, user_id: u.user.id, route_id: routeId, pois_visited: visited.size, fastest_km_s: fk ? Math.round(fk) : null,
+            track_json: rec.map(p => [+p.lat.toFixed(5), +p.lng.toFixed(5), p.t]) };
+          let { error } = await sb.from('runs').insert(full);
+          if (error && /column/i.test(error.message)) ({ error } = await sb.from('runs').insert({ id: runId, ...base, user_id: u.user.id, route_id: routeId }));
+          if (error) saved = 'No guardado: ' + error.message;
+          else {
+            savedId = runId; saved = 'Carrera guardada en tu pasaporte';
+            if (photos.length) {
+              const meta = [];
+              for (let i = 0; i < photos.length; i++) {
+                const path = `${u.user.id}/${runId}/${i + 1}.jpg`;
+                const { error: pe } = await sb.storage.from('run-photos').upload(path, photos[i].blob, { contentType: 'image/jpeg' });
+                if (!pe) meta.push({ path, lat: photos[i].lat, lng: photos[i].lng, t: photos[i].t });
+              }
+              if (meta.length) await sb.from('runs').update({ photos: meta }).eq('id', runId);
+              saved += meta.length === photos.length ? ` con ${meta.length} foto${meta.length > 1 ? 's' : ''}` : '; algunas fotos no se pudieron guardar (¿ejecutaste 007?)';
             }
-            if (meta.length) await sb.from('runs').update({ photos: meta }).eq('id', runId);
-            saved += meta.length === photos.length ? ` con ${meta.length} foto${meta.length > 1 ? 's' : ''}` : '; algunas fotos no se pudieron guardar (¿ejecutaste 007?)';
           }
         }
-      }
-    } catch (e) { saved = 'No guardado: ' + e.message; }
-    summaryView({ city: state.city, data, pois, rec, visited, secs, dist, sp, fk, completed, saved, runId: savedId, comment: '', date: today(),
-      photos: photos.map(p => ({ url: URL.createObjectURL(p.blob), lat: p.lat, lng: p.lng })) });
+      } catch (e) { saved = 'No guardado: ' + e.message; }
+      summaryView({ ...ctx, saved, runId: savedId });
+    };
   };
 }
 
@@ -277,6 +306,7 @@ async function summaryView(s) {
     <button class="ghost" id="sh" style="display:none">Compartir archivo</button>
     <p class="note">${esc(s.saved)}${s.saved ? '. ' : ''}Strava admite archivos GPX de hasta 25 MB: súbelo en strava.com/upload/select desde el navegador.</p>
     <p class="note" style="text-align:center">${esc(brand.name)}: ${esc(brand.tagline)}</p>
+    ${s.hist ? '<button class="ghost" id="del">Eliminar esta carrera</button><div id="dbox"></div>' : ''}
     <button class="ghost" id="back">${s.hist ? '‹ Mi pasaporte' : 'Volver'}</button>`;
   try {
     const map = L.map('map');
@@ -293,6 +323,7 @@ async function summaryView(s) {
   const file = new File([blob], fname, { type: 'application/gpx+xml' });
   if (s.rec.length > 1 && navigator.canShare?.({ files: [file] })) { $('sh').style.display = 'block'; $('sh').onclick = () => navigator.share({ files: [file], title: name }).catch(() => {}); }
   $('back').onclick = () => (s.hist ? pasaporteView() : cityView(c.slug));
+  if (s.hist) $('del').onclick = () => confirmDelete($('dbox'), async () => { const err = await deleteRun(s.runId, s.photoMeta); if (err) $('dbox').textContent = 'No se pudo eliminar: ' + err.message; else pasaporteView(); });
   $('sn').onclick = async () => {
     const { error } = await sb.from('runs').update({ comment: $('note').value.trim().slice(0, 500) }).eq('id', s.runId);
     $('nm').textContent = error ? 'No se pudo guardar la nota: ' + error.message : 'Nota guardada';
@@ -353,35 +384,96 @@ const BADGES = [
   { id: 'record', icon: '🏅', name: 'Récord personal', need: 'Mejora tu tiempo en una ruta', ok: (r) => r.some(x => x._pb && x._repeat) },
 ];
 
-async function pasaporteView() {
-  ready = true;
-  if (!currentUser) return loginView();
-  app.innerHTML = `${topBar()}<button class="mini ghost back" id="b">‹ Inicio</button>
-    <h1>Mi pasaporte</h1><p class="sub">Tus carreras, tus logros y los sellos de las ciudades que has recorrido.</p><div id="pb" class="card">Cargando…</div>`;
-  bindAuth(); $('b').onclick = landingView;
-  const { data: runs, error } = await sb.from('runs').select('id,finished_at,completed,distance_m,duration_s,pois_visited,photos,comment,routes(slug,name)')
-    .not('finished_at', 'is', null).order('finished_at', { ascending: false }).limit(100);
-  if (error) { $('pb').textContent = 'No se pudo cargar tu historial: ' + error.message; return; }
-  const cities = (await getCities()).live, nameOf = (slug) => cities.find(x => x.routeSlug === slug)?.name || slug;
-  const best = {}; // mejor tiempo por ruta y número de veces que se ha hecho
+const isShort = (r) => (r.distance_m || 0) < 500; // las pruebas muy cortas no cuentan
+async function loadRuns() {
+  const { data, error } = await sb.from('runs').select('id,finished_at,completed,distance_m,duration_s,pois_visited,fastest_km_s,photos,comment,routes(slug,name)')
+    .not('finished_at', 'is', null).order('finished_at', { ascending: false }).limit(200);
+  if (error) throw new Error(error.message);
+  const runs = data.filter(r => !isShort(r)), shorts = data.filter(isShort), best = {};
   runs.filter(r => r.completed).forEach(r => { const k = r.routes?.slug; best[k] = best[k] ? { s: Math.min(best[k].s, r.duration_s), n: best[k].n + 1 } : { s: r.duration_s, n: 1 }; });
   runs.forEach(r => { const b = best[r.routes?.slug]; r._pb = !!b && r.completed && r.duration_s === b.s; r._repeat = !!b && b.n > 1; });
-  const km = runs.reduce((t, r) => t + (r.distance_m || 0), 0) / 1000;
-  const stamps = [...new Set(runs.filter(r => r.completed).map(r => r.routes?.slug))].map(nameOf);
-  const nPhotos = runs.reduce((t, r) => t + (r.photos || []).length, 0);
-  const box = $('pb'); box.className = ''; // quita el estilo de tarjeta de «Cargando…»
-  box.innerHTML = `<div class="stats"><div><b>${runs.length}</b><small>carreras</small></div><div><b>${km.toFixed(1).replace('.', ',')}</b><small>km</small></div><div><b>${nPhotos}</b><small>fotos</small></div></div>
-    <h2>Sellos de ciudades</h2>
-    <div class="chips">${stamps.length ? stamps.map(n => `<span style="border-style:solid;border-color:#E3B04B;color:#E3B04B">✓ ${esc(n)}</span>`).join('') : '<span>Completa un circuito para conseguir tu primer sello</span>'}</div>
-    <h2>Logros</h2>
-    <div class="badges">${BADGES.map(b => { const on = b.ok(runs); return `<div class="badge ${on ? 'on' : ''}"><span>${b.icon}</span><b>${b.name}</b><small>${on ? 'Conseguido' : b.need}</small></div>`; }).join('')}</div>
-    <h2>Mis carreras</h2>
-    ${runs.length ? runs.map(r => `<article class="city" data-run="${r.id}"><h3>${esc(nameOf(r.routes?.slug))}</h3>
-      <p class="sub">${fmtDay((r.finished_at || '').slice(0, 10))}${r.completed ? ' · Completada' : ''}${r._pb && r._repeat ? ' · 🏅 Récord personal' : ''}</p>
-      <div class="facts"><span><b>${((r.distance_m || 0) / 1000).toFixed(2).replace('.', ',')}</b>km</span><span><b>${mmss(r.duration_s || 0)}</b>tiempo</span><span><b>${paceStr(r.distance_m > 50 ? r.duration_s / (r.distance_m / 1000) : NaN)}</b>ritmo</span></div>
-      <p class="note">${(r.photos || []).length ? `📷 ${(r.photos || []).length} ` : ''}${r.comment ? '💬 ' + esc(r.comment.slice(0, 60)) : ''}</p>
-      <button class="ghost" data-run="${r.id}">Ver detalle</button></article>`).join('') : '<p class="note">Todavía no tienes carreras guardadas. ¡Sal a correr!</p>'}`;
+  return { all: data, runs, shorts };
+}
+
+async function pasaporteView(page) {
+  ready = true;
+  if (!currentUser) return loginView();
+  if (page === undefined) page = state.passPage || 0;
+  app.innerHTML = `${topBar()}<p class="note" id="pb">Abriendo tu pasaporte…</p>`; bindAuth();
+  let d; try { d = await loadRuns(); } catch (e) { $('pb').textContent = 'No se pudo cargar tu pasaporte: ' + e.message; return; }
+  const { runs, shorts, all } = d, cities = (await getCities()).live, brand = await getBrand();
+  let alias = ''; try { const { data: pr } = await sb.from('profiles').select('display_name').eq('id', currentUser).maybeSingle(); alias = pr?.display_name || ''; } catch { /* sin alias */ }
+  const pages = [{ t: 'cover' }, ...cities.map(c => ({ t: 'city', c })), ...(shorts.length ? [{ t: 'short' }] : [])];
+  page = Math.max(0, Math.min(page, pages.length - 1)); state.passPage = page;
+  const pg = pages[page], byId = Object.fromEntries(all.map(r => [r.id, r]));
+  const km = (m) => (m / 1000).toFixed(2).replace('.', ',');
+  const row = (r) => `<button class="pp-run" data-run="${r.id}"><span>${fmtDay((r.finished_at || '').slice(0, 10))}</span><span>${km(r.distance_m || 0)} km</span><span>${mmss(r.duration_s || 0)}</span><span>${r._pb && r._repeat ? '🏅 ' : ''}›</span></button>`;
+  const doneBy = (c) => runs.filter(r => r.routes?.slug === c.routeSlug && r.completed);
+  let body = '';
+  if (pg.t === 'cover') {
+    const stamped = cities.filter(c => doneBy(c).length).length, kmT = runs.reduce((t, r) => t + (r.distance_m || 0), 0) / 1000;
+    const yearOn = brand.features?.yearSummary || new URLSearchParams(location.search).get('anual') === '1'; // oculto hasta activarlo
+    body = `<div class="pp-cover">${globeSvg()}<h1>Run the City Podcast</h1><div class="pp-sub">PASAPORTE</div>
+      <p class="pp-holder">${esc(alias || 'Corredor')}</p><p class="pp-meta">${stamped} ${stamped === 1 ? 'sello' : 'sellos'} · ${kmT.toFixed(1).replace('.', ',')} km</p>
+      <button id="open">Abrir pasaporte</button>${yearOn ? '<button class="ghost" id="year">Resumen del año</button>' : ''}</div>`;
+  } else if (pg.t === 'city') {
+    const c = pg.c, mine = runs.filter(r => r.routes?.slug === c.routeSlug), done = doneBy(c);
+    const first = done.length ? done.map(r => r.finished_at).sort()[0] : null;
+    const kmT = mine.reduce((t, r) => t + (r.distance_m || 0), 0), secT = mine.reduce((t, r) => t + (r.duration_s || 0), 0);
+    const bestT = done.length ? Math.min(...done.map(r => r.duration_s)) : null;
+    const fks = mine.map(r => r.fastest_km_s).filter(Boolean), pois = Math.max(0, ...mine.map(r => r.pois_visited || 0));
+    const nPh = mine.reduce((t, r) => t + (r.photos || []).length, 0);
+    const st = c.stamp || {};
+    const stamp = stampSvg({ name: c.name, monument: st.monument || '', icon: st.icon, color: st.color, date: first ? stampDate(first) : '', uid: c.slug.replace(/[^a-z0-9]/gi, ''), pending: !first });
+    const cell = (l, v) => `<div><small>${l}</small><b>${v}</b></div>`;
+    body = `<div class="pp-page"><div class="pp-head"><div><small>PÁGINA ${page} DE ${pages.filter(p => p.t === 'city').length}</small><h2>${esc(c.name)}</h2><p>${esc(c.region)}, ${esc(c.country || '')}</p></div>${stamp}</div>
+      ${first ? `<div class="pp-grid">${cell('Carreras', mine.length)}${cell('Distancia total', km(kmT) + ' km')}${cell('Mejor tiempo', bestT ? mmss(bestT) : '--')}
+        ${cell('Ritmo medio', paceStr(kmT > 50 ? secT / (kmT / 1000) : NaN))}${cell('Km más rápido', fks.length ? paceStr(Math.min(...fks)) : '--')}${cell('Puntos descubiertos', pois + '/' + c.pois.length)}${cell('Fotos', nPh)}${cell('Primer sello', stampDate(first))}</div>
+        <h3>Mis carreras</h3>${mine.map(row).join('')}`
+      : `<p class="pp-empty">Esta página espera su sello. Completa el circuito de ${esc(c.name)} para conseguirlo.</p><button id="goc" data-c="${c.slug}">Ir a ${esc(c.name)}</button>${mine.length ? '<h3>Intentos</h3>' + mine.map(row).join('') : ''}`}</div>`;
+  } else {
+    body = `<div class="pp-page"><h2>Carreras muy cortas</h2><p class="pp-empty">Pruebas de menos de 500 m. No cuentan para tus sellos ni logros. Puedes eliminarlas.</p>
+      ${shorts.map(r => `<div>${row(r)}<button class="ghost" data-del="${r.id}">Eliminar</button><div class="cbox" id="cb-${r.id}"></div></div>`).join('')}</div>`;
+  }
+  const dots = pages.map((_, i) => `<i class="${i === page ? 'on' : ''}"></i>`).join('');
+  app.innerHTML = `${topBar()}<div id="pbook">${body}</div>
+    <div class="pp-nav"><button class="ghost" id="pv" ${page === 0 ? 'disabled' : ''}>‹</button><div class="dots">${dots}</div><button class="ghost" id="nx" ${page === pages.length - 1 ? 'disabled' : ''}>›</button></div>`;
+  bindAuth();
+  $('pv').onclick = () => pasaporteView(page - 1); $('nx').onclick = () => pasaporteView(page + 1);
+  let x0 = null; // pasar página deslizando
+  $('pbook').addEventListener('touchstart', (ev) => { x0 = ev.touches[0].clientX; }, { passive: true });
+  $('pbook').addEventListener('touchend', (ev) => { if (x0 === null) return; const dx = ev.changedTouches[0].clientX - x0; x0 = null; if (dx < -60 && page < pages.length - 1) pasaporteView(page + 1); else if (dx > 60 && page > 0) pasaporteView(page - 1); }, { passive: true });
+  if ($('open')) $('open').onclick = () => pasaporteView(1);
+  if ($('year')) $('year').onclick = yearView;
+  if ($('goc')) $('goc').onclick = () => cityView($('goc').dataset.c);
   app.querySelectorAll('button[data-run]').forEach(b => b.onclick = () => runDetail(b.dataset.run));
+  app.querySelectorAll('button[data-del]').forEach(b => b.onclick = () => confirmDelete($('cb-' + b.dataset.del), async () => {
+    const err = await deleteRun(b.dataset.del, byId[b.dataset.del].photos);
+    if (err) $('cb-' + b.dataset.del).textContent = 'No se pudo eliminar: ' + err.message; else pasaporteView(page > 0 && shorts.length === 1 ? page - 1 : page);
+  }));
+}
+
+async function logrosView() { // los logros viven fuera del pasaporte
+  ready = true;
+  if (!currentUser) return loginView();
+  app.innerHTML = `${topBar()}<h1>Mis logros</h1><p class="sub" id="ls">Cargando…</p><div class="badges" id="lb"></div>`; bindAuth();
+  let d; try { d = await loadRuns(); } catch (e) { $('ls').textContent = 'No se pudieron cargar: ' + e.message; return; }
+  $('ls').textContent = `${BADGES.filter(b => b.ok(d.runs)).length} de ${BADGES.length} conseguidos`;
+  $('lb').innerHTML = BADGES.map(b => { const on = b.ok(d.runs); return `<div class="badge ${on ? 'on' : ''}"><span>${b.icon}</span><b>${b.name}</b><small>${on ? 'Conseguido' : b.need}</small></div>`; }).join('');
+}
+
+async function yearView() { // resumen del año: oculto hasta activar brand.json → features.yearSummary
+  ready = true;
+  app.innerHTML = `${topBar()}<button class="mini ghost back" id="b">‹ Pasaporte</button><div id="yb">Cargando…</div>`; bindAuth();
+  $('b').onclick = () => pasaporteView(0);
+  let d; try { d = await loadRuns(); } catch (e) { $('yb').textContent = e.message; return; }
+  const y = new Date().getFullYear(), yr = d.runs.filter(r => (r.finished_at || '').startsWith(String(y))), cities = (await getCities()).live;
+  const kmT = yr.reduce((t, r) => t + (r.distance_m || 0), 0) / 1000, secT = yr.reduce((t, r) => t + (r.duration_s || 0), 0);
+  const stamped = cities.map(c => ({ c, first: yr.filter(r => r.routes?.slug === c.routeSlug && r.completed).map(r => r.finished_at).sort()[0] })).filter(x => x.first);
+  $('yb').innerHTML = `<h1>Mi ${y} corriendo</h1><p class="sub">Resumen del año (vista previa)</p>
+    <div class="stats"><div><b>${yr.length}</b><small>carreras</small></div><div><b>${kmT.toFixed(1).replace('.', ',')}</b><small>km</small></div><div><b>${(secT / 3600).toFixed(1).replace('.', ',')}</b><small>horas</small></div></div>
+    <div class="stats"><div><b>${stamped.length}</b><small>ciudades</small></div><div><b>${yr.reduce((t, r) => t + (r.pois_visited || 0), 0)}</b><small>puntos</small></div><div><b>${yr.reduce((t, r) => t + (r.photos || []).length, 0)}</b><small>fotos</small></div></div>
+    <h2>Sellos del año</h2><div class="stamps">${stamped.map(({ c, first }) => stampSvg({ name: c.name, monument: c.stamp?.monument, icon: c.stamp?.icon, color: c.stamp?.color, date: stampDate(first), uid: 'y' + c.slug.replace(/[^a-z0-9]/gi, '') })).join('') || '<p class="note">Aún no hay sellos este año.</p>'}</div>`;
 }
 
 async function runDetail(id) {
@@ -400,15 +492,17 @@ async function runDetail(id) {
     return { url: sg?.signedUrl, lat: ph.lat, lng: ph.lng };
   }))).filter(p => p.url);
   summaryView({ city, data, pois, rec, visited, secs: r.duration_s || 0, dist: r.distance_m || 0, sp: splits(rec), fk: fastestKm(rec), completed: r.completed,
-    saved: '', runId: r.id, comment: r.comment || '', date: (r.finished_at || '').slice(0, 10) || today(), hist: true, photos });
+    saved: '', runId: r.id, photoMeta: r.photos || [], comment: r.comment || '', date: (r.finished_at || '').slice(0, 10) || today(), hist: true, photos });
 }
 
 function topBar() {
-  return `<div class="top"><span class="logo">Run the City Podcast</span><span class="nav">${currentUser ? '<button class="mini ghost" id="pasaporte">Mi pasaporte</button>' : ''}<button class="mini ghost" id="auth">${currentUser ? 'Salir' : 'Entrar'}</button></span></div>`;
+  return `<div class="top"><span class="logo">Run the City Podcast</span><button class="mini ghost" id="auth">${currentUser ? 'Salir' : 'Entrar'}</button></div>` +
+    (currentUser ? '<div class="navrow"><button class="mini ghost" id="pasaporte">🛂 Mi pasaporte</button><button class="mini ghost" id="logros">🏅 Mis logros</button></div>' : '');
 }
 function bindAuth() {
   $('auth').onclick = () => (currentUser ? sb.auth.signOut() : loginView());
-  if ($('pasaporte')) $('pasaporte').onclick = pasaporteView;
+  if ($('pasaporte')) $('pasaporte').onclick = () => pasaporteView(0);
+  if ($('logros')) $('logros').onclick = logrosView;
 }
 
 async function landingView() {

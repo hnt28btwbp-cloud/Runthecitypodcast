@@ -8,6 +8,11 @@ export class AudioEngine {
     this.mutedGuide = false; this.mutedPodcast = false; this.mutedMusic = false;
     this.queue = []; this.busy = null; this.speaking = false; this.hold = false; this.fails = 0; // busy: 'guide' | 'narr' | null
     this.pending = null; this.narr = null; this.narrPaused = false; this.onMissing = null; this.onError = null;
+    this.log = []; this.onLog = null;
+  }
+  _log(m) { // diario de eventos de audio para el panel de diagnóstico
+    const d = new Date(), t = [d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+    this.log.push(`${t} ${m}`); if (this.log.length > 30) this.log.shift(); this.onLog?.();
   }
   // Llamar DENTRO de un toque del usuario (iOS bloquea después cualquier audio que no haya sido "desbloqueado" así).
   unlock(musicUrl, firstPhrase) {
@@ -51,9 +56,11 @@ export class AudioEngine {
   _speak(text, done) {
     const u = new SpeechSynthesisUtterance(text); u.lang = 'es-ES'; u.rate = 1.0;
     let fin = false; const end = (ok, real) => { if (!fin) { fin = true; done(ok, real); } };
-    u.onend = () => end(true, false);
+    this._log('voz: «' + text.slice(0, 28) + '…»');
+    u.onend = () => { this._log('voz: fin'); end(true, false); };
     u.onerror = (ev) => {
       const er = ev && ev.error, real = !!er && er !== 'canceled' && er !== 'interrupted';
+      this._log('voz: ' + (real ? 'ERROR ' : 'interrumpida ') + (er || ''));
       if (real) { this.lastError = er; this.onError?.(er); }
       end(false, real);
     };
@@ -87,17 +94,18 @@ export class AudioEngine {
     }
     this._flush();
   }
-  say(text) { // canal GUÍA: interrumpe la narración y esta continúa después en la misma frase
+  say(text) { // canal GUÍA: no corta nada; habla en cuanto termina la frase en curso y la narración sigue después
     if (this.mutedGuide || !('speechSynthesis' in window)) return;
-    this.queue.push(text);
-    if (this.busy === 'narr') speechSynthesis.cancel(); else this._pump();
+    (text.match(/[^.!?]+[.!?]*/g) || [text]).map(x => x.trim()).filter(Boolean).forEach(x => this.queue.push(x)); // frases cortas: evita cortes en frases largas
+    this._pump();
   }
   narrate(text) { // canal PODCAST con voz del navegador
     this.narr = { s: text.match(/[^.!?]+[.!?]+/g)?.map(x => x.trim()) || [text], i: 0 };
     this.narrPaused = false; this.fails = 0;
     if (this.busy === 'narr') speechSynthesis.cancel(); else this._pump();
   }
-  play(id, text) { // intenta audio/<id>.mp3, luego .m4a; si no hay archivo, narra el guion con la voz del navegador
+  play(id, text) {
+    this._log('audio: ' + id); // intenta audio/<id>.mp3, luego .m4a; si no hay archivo, narra el guion con la voz del navegador
     this.narr = null; this.pending = { urls: [`audio/${id}.mp3`, `audio/${id}.m4a`], text };
     if (!this.busy && !this.hold) this._flush(); else if (this.busy === 'narr') speechSynthesis.cancel();
   }
@@ -111,6 +119,7 @@ export class AudioEngine {
       try { ok = (await fetch(url, { method: 'HEAD' })).ok; } catch { /* sin red */ }
       if (token !== this.token) return;
       if (!ok) return urls.length ? tryNext() : giveUp();
+      this._log('audio: reproduce ' + url);
       this.ctx?.resume?.();
       this.el.src = url; this.el.play().catch((e) => giveUp(e && e.name === 'NotAllowedError' ? 'not-allowed' : ''));
     };
