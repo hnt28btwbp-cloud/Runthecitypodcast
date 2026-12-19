@@ -1,7 +1,13 @@
 {
  "name": "Run the City Podcast",
  "tagline": "Discover cities at your own pace",
- "instagram": "@RUNTHECITYPODCAST",
- "hashtags": ["RunTheCity", "RunTheCityPodcast"],
- "url": "https://hnt28btwbp-cloud.github.io/Runthecitypodcast/"
+ "instagram": "",
+ "hashtags": [
+  "RunTheCity",
+  "RunTheCityPodcast"
+ ],
+ "url": "https://hnt28btwbp-cloud.github.io/Runthecitypodcast/",
+ "features": {
+  "yearSummary": false
+ }
 }

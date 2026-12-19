@@ -20,7 +20,13 @@
     "Barrio Judío de Utrera"
    ],
    "routeFile": "data/utrera-5k.json",
-   "routeSlug": "utrera-ruta-piloto"
+   "routeSlug": "utrera-ruta-piloto",
+   "country": "España",
+   "stamp": {
+    "icon": "castillo",
+    "monument": "Castillo de Utrera",
+    "color": "#B5423C"
+   }
   },
   {
    "slug": "gran-canaria",
@@ -42,7 +48,13 @@
     "Punta Mujeres",
     "Playa de Meloneras",
     "Plaza de la Constitución"
-   ]
+   ],
+   "country": "España",
+   "stamp": {
+    "icon": "faro",
+    "monument": "Faro de Maspalomas",
+    "color": "#2F6FB0"
+   }
   }
  ],
  "soon": [
