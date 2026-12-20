@@ -28,17 +28,22 @@ export class AudioEngine {
     this.ctx.resume();
     // desbloquea el reproductor del podcast: lo arranca en silencio dentro del toque y lo pausa
     this.el.src = SILENCE; this.el.play().then(() => this.el.pause()).catch(() => {});
-    if (musicUrl && !this.music) { // música de fondo (opcional): si no existe el archivo, simplemente no suena
+    if (musicUrl && !this.music) { // música de fondo (opcional): se prepara ahora y empieza 6 s después; si no existe el archivo, no suena
       this.music = new Audio(musicUrl); this.music.loop = true; this.music.preload = 'auto';
       this.musicGain = this.ctx.createGain(); this.musicGain.gain.value = 0;
       this.ctx.createMediaElementSource(this.music).connect(this.musicGain); this.musicGain.connect(this.ctx.destination);
-      this.music.play().then(() => { this.musicOn = true; }).catch(() => { this.musicOn = false; });
+      this.music.play().then(() => { this.music.pause(); this.musicReady = true; setTimeout(() => this._startMusic(), 6000); })
+        .catch(() => { this.musicOn = false; this._log('música: no disponible'); });
       this.tick = setInterval(() => this._musicTick(), 300);
     }
     if ('speechSynthesis' in window) {
       if (firstPhrase) this.say(firstPhrase); // una frase real dentro del toque desbloquea la voz para todas las siguientes
       else { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); }
     }
+  }
+  _startMusic() {
+    if (!this.musicReady || this.hold || !this.music) return;
+    this.music.play().then(() => { this.musicOn = true; this._log('música: suena'); }).catch(() => { this._log('música: bloqueada'); });
   }
   isBusy() { return !!(this.hold || this.busy || this.queue.length || this.pending || this.narr || (!this.el.paused && !this.el.ended)); }
   _musicTick() { // la música baja cuando habla algo y sube cuando hay silencio
@@ -55,7 +60,15 @@ export class AudioEngine {
   }
   _speak(text, done) {
     const u = new SpeechSynthesisUtterance(text); u.lang = 'es-ES'; u.rate = 1.0;
-    let fin = false; const end = (ok, real) => { if (!fin) { fin = true; done(ok, real); } };
+    let fin = false, timer = null;
+    // Pausa de 150 ms antes de la siguiente voz: en iPhone, encadenar una voz dentro del «fin» de la anterior la deja colgada.
+    const end = (ok, real) => { if (fin) return; fin = true; clearTimeout(timer); setTimeout(() => done(ok, real), 150); };
+    timer = setTimeout(() => { // vigilante: si la voz no responde, se reinicia en lugar de bloquear todo el audio
+      if (fin) return;
+      this._log('voz: sin respuesta, reinicio');
+      try { speechSynthesis.cancel(); } catch { /* nada */ }
+      end(false, true);
+    }, Math.max(5000, text.length * 120));
     this._log('voz: «' + text.slice(0, 28) + '…»');
     u.onend = () => { this._log('voz: fin'); end(true, false); };
     u.onerror = (ev) => {
@@ -65,7 +78,8 @@ export class AudioEngine {
       end(false, real);
     };
     this.ctx?.resume?.();
-    speechSynthesis.speak(u);
+    if (speechSynthesis.speaking || speechSynthesis.pending) { speechSynthesis.cancel(); setTimeout(() => speechSynthesis.speak(u), 120); }
+    else speechSynthesis.speak(u);
   }
   _pump() { // la guía siempre va primero; luego la narración; luego el archivo de audio
     if (!('speechSynthesis' in window) || this.busy || this.hold) return;

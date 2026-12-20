@@ -79,3 +79,5 @@ details summary{cursor:pointer;padding:6px 0}.cbox:empty{display:none}.cbox{marg
 .pp-nav{display:flex;align-items:center;gap:10px;margin:14px 0}.pp-nav button{flex:1;margin:0}
 .dots{display:flex;gap:6px}.dots i{width:8px;height:8px;border-radius:50%;background:#2c3556}.dots i.on{background:var(--acc)}
 .stamps{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;background:#F3EFE6;padding:10px;border-radius:14px}.stamps .stamp{width:100%;height:auto}
+
+.pp-nav button{font-size:32px;line-height:1;padding:8px}

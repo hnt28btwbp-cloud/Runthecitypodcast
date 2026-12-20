@@ -32,12 +32,12 @@ export function stampSvg({ name, monument, icon = 'lugar', color = '#B5423C', da
   <g transform="rotate(${pending ? 0 : -8} 100 100)" ${pending ? '' : `filter="url(#r${uid})"`} opacity="${pending ? 0.8 : 0.92}">
     <circle cx="100" cy="100" r="95" fill="none" stroke="${ink}" stroke-width="5" ${pending ? 'stroke-dasharray="6 6"' : ''}/>
     <circle cx="100" cy="100" r="86" fill="none" stroke="${ink}" stroke-width="1.5"/>
-    <circle cx="100" cy="100" r="60" fill="none" stroke="${ink}" stroke-width="1.5"/>
+    <circle cx="100" cy="100" r="62" fill="none" stroke="${ink}" stroke-width="1.5"/>
     <text font-family="'Barlow Condensed','Arial Narrow',Impact,sans-serif" font-weight="800" font-size="${topSize.toFixed(1)}" letter-spacing="2" fill="${ink}" text-anchor="middle"><textPath href="#t${uid}" startOffset="50%">${up}</textPath></text>
     <text font-family="'Barlow Condensed','Arial Narrow',sans-serif" font-weight="800" font-size="${lowSize.toFixed(1)}" letter-spacing="1.5" fill="${ink}" text-anchor="middle"><textPath href="#b${uid}" startOffset="50%">${low}</textPath></text>
     <text x="21" y="104" font-size="11" fill="${ink}" text-anchor="middle">★</text><text x="179" y="104" font-size="11" fill="${ink}" text-anchor="middle">★</text>
-    ${draw}
-    ${pending ? '' : `<text x="100" y="164" font-family="'Barlow Condensed','Arial Narrow',sans-serif" font-weight="800" font-size="12" letter-spacing="1" fill="${ink}" text-anchor="middle">${esc(date || '')}</text>`}
+    <g transform="translate(100 95) scale(.72) translate(-100 -100)">${draw}</g>
+    ${pending ? '' : `<text x="100" y="150" font-family="'Barlow Condensed','Arial Narrow',sans-serif" font-weight="800" font-size="10.5" letter-spacing="1" fill="${ink}" text-anchor="middle">${esc(date || '')}</text>`}
   </g></svg>`;
 }
 

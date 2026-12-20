@@ -48,3 +48,28 @@ export function toGpx(pts, name, opts = {}) { // GPX 1.1 con hora en cada punto,
     pts.map(p => `<trkpt lat="${p.lat.toFixed(6)}" lon="${p.lng.toFixed(6)}"><time>${iso(p.t)}</time></trkpt>`).join('\n') +
     `\n</trkseg></trk></gpx>\n`;
 }
+
+// ---- Avisos por kilómetro: textos pensados para decirse en voz alta ----
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+export function spokenTime(sec) {
+  sec = Math.round(sec);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), r = sec % 60, parts = [];
+  if (h) parts.push(plural(h, 'hora', 'horas'));
+  if (m) parts.push(plural(m, 'minuto', 'minutos'));
+  if (r && !h) parts.push(plural(r, 'segundo', 'segundos'));
+  return parts.join(' y ') || '0 segundos';
+}
+export function spokenPace(secPerKm) {
+  if (!isFinite(secPerKm) || secPerKm <= 0) return 'sin datos';
+  let m = Math.floor(secPerKm / 60), r = Math.round(secPerKm % 60);
+  if (r === 60) { m += 1; r = 0; }
+  return r ? `${plural(m, 'minuto', 'minutos')} y ${plural(r, 'segundo', 'segundos')} por kilómetro` : `${plural(m, 'minuto', 'minutos')} por kilómetro`;
+}
+export function spokenDistance(m) {
+  if (m >= 1000) return `${(m / 1000).toFixed(1).replace('.', ',').replace(',0', '')} ${m < 1050 ? 'kilómetro' : 'kilómetros'}`;
+  return `${Math.max(50, Math.round(m / 50) * 50)} metros`;
+}
+export function kmMessage({ km, elapsedS, distM, totalM, lastSplitS }) {
+  return `Kilómetro ${km}. Tiempo, ${spokenTime(elapsedS)}. Ritmo medio, ${spokenPace(elapsedS / (distM / 1000))}. ` +
+    `Último kilómetro, ${spokenPace(lastSplitS)}. Quedan ${spokenDistance(Math.max(0, totalM - distM))}.`;
+}

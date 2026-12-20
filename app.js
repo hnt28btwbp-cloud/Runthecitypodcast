@@ -3,7 +3,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { RouteProgress, haversine } from './geofence.js';
 import { AudioEngine } from './audio.js';
 import { detectTurns } from './nav.js';
-import { splits, fastestKm, toGpx } from './stats.js';
+import { splits, fastestKm, toGpx, kmMessage } from './stats.js';
 import { makeCard, caption } from './share.js';
 import { stampSvg, stampDate, globeSvg } from './stamps.js';
 import * as cfg from './config.js';
@@ -89,6 +89,15 @@ function loadLeaflet() {
   });
 }
 
+async function copyText(text) { // el portapapeles moderno puede fallar en iPhone: se prueba también el método clásico
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* sigue */ }
+  try {
+    const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0'; document.body.appendChild(ta);
+    ta.focus(); ta.select(); ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy'); ta.remove(); return ok;
+  } catch { return false; }
+}
 async function deleteRun(id, photoMeta) { // borra la carrera y sus fotos
   const paths = (photoMeta || []).map(p => p.path).filter(Boolean);
   if (paths.length) await sb.storage.from('run-photos').remove(paths);
@@ -125,6 +134,7 @@ async function runView() {
   const progress = new RouteProgress(pois, provisional ? [] : track);
   const turns = provisional ? [] : detectTurns(track);
   let ti = 0, halfSaid = false, twoKmSaid = false, finSaid = false;
+  let kmDone = 0, kmMarkS = 0, kmOn = true; // aviso al completar cada kilómetro
   app.innerHTML = `${provisional ? '<p class="note warn">Ruta provisional: sin avisos de giro ni de desvío.</p>' : ''}
     <div id="map"></div>
     <div class="stats"><div><b id="t">00:00</b><small>Tiempo</small></div>
@@ -134,7 +144,7 @@ async function runView() {
     <button id="au" style="display:none">Activar audio</button>
     <div class="card" id="pz" style="display:none"><b>En pausa</b><p class="note">Todo está en pausa mientras haces la foto.</p><button id="go2">Continuar</button></div>
     <div class="row"><button class="ghost" id="pp">Podcast ❚❚</button><button class="ghost" id="mp">Podcast: ON</button><button class="ghost" id="mg">Guía: ON</button></div>
-    <div class="row"><button class="ghost" id="mm">Música: ON</button><button class="ghost" id="cam">📷 Foto</button></div>
+    <div class="row"><button class="ghost" id="mm">Música: ON</button><button class="ghost" id="mk">Km: ON</button><button class="ghost" id="cam">📷 Foto</button></div>
     <input type="file" id="shot" accept="image/*" capture="environment" style="display:none">
     <details class="note"><summary>Diagnóstico de audio</summary><pre id="dg" style="white-space:pre-wrap;font-size:12px;margin:6px 0"></pre></details>
     <button class="ghost" id="stop">TERMINAR</button>`;
@@ -181,6 +191,7 @@ async function runView() {
   $('pp').onclick = () => { $('pp').textContent = audio.togglePause() ? 'Podcast ▶' : 'Podcast ❚❚'; };
   $('mp').onclick = () => { const m = !audio.mutedPodcast; audio.setMutedPodcast(m); $('mp').textContent = 'Podcast: ' + (m ? 'OFF' : 'ON'); };
   $('mm').onclick = () => { const m = !audio.mutedMusic; audio.setMutedMusic(m); $('mm').textContent = 'Música: ' + (m ? 'OFF' : 'ON'); };
+  $('mk').onclick = () => { kmOn = !kmOn; $('mk').textContent = 'Km: ' + (kmOn ? 'ON' : 'OFF'); };
   $('mg').onclick = () => { const m = !audio.mutedGuide; audio.setMutedGuide(m); $('mg').textContent = 'Guía: ' + (m ? 'OFF' : 'ON'); };
 
   // Cámara: pausa el tiempo, la distancia y el audio; al terminar la foto (o tocar «Continuar») todo sigue
@@ -220,6 +231,11 @@ async function runView() {
     if (!halfSaid && dist >= data.distanceM / 2) { halfSaid = true; audio.say('Has completado la mitad del recorrido'); }
     if (!twoKmSaid && data.distanceM - dist <= 2000 && dist > 1000) { twoKmSaid = true; audio.say('Quedan 2 kilómetros para terminar'); }
     if (!finSaid && dist >= data.distanceM * 0.9 && haversine(p, track[track.length - 1]) <= 40) { finSaid = true; if (data.outro) audio.play(data.outro.id, data.outro.script); else audio.say('Has completado el recorrido. ¡Buen trabajo!'); }
+    while (dist >= (kmDone + 1) * 1000) { // cada kilómetro: tiempo, ritmo medio, último km y lo que queda
+      kmDone++; const sec = elapsedMs() / 1000;
+      if (kmOn && data.distanceM - dist > 150) { const msg = kmMessage({ km: kmDone, elapsedS: sec, distM: dist, totalM: data.distanceM, lastSplitS: sec - kmMarkS }); audio.say(msg); $('alert').textContent = msg; }
+      kmMarkS = sec;
+    }
     $('d').textContent = (dist / 1000).toFixed(2).replace('.', ',');
     $('p').textContent = paceStr(dist > 50 ? elapsedMs() / 1000 / (dist / 1000) : NaN);
     $('left').textContent = `Quedan ≈ ${Math.max(0, (data.distanceM - dist) / 1000).toFixed(1).replace('.', ',')} km (aprox.)`;
@@ -300,7 +316,7 @@ async function summaryView(s) {
     <button id="ig">Compartir en Instagram (historia)</button>
     <button class="ghost" id="ig2">Imagen para publicación (4:5)</button>
     <button class="ghost" id="cp">Copiar texto para el pie de foto</button>
-    <p class="note" id="sm"></p>
+    <p class="note" id="sm"></p><textarea id="capbox" rows="6" readonly style="display:none"></textarea>
     <h2>Tu actividad</h2>
     <button id="dl" ${s.rec.length < 2 ? 'disabled' : ''}>Descargar GPX para Strava</button>
     <button class="ghost" id="sh" style="display:none">Compartir archivo</button>
@@ -331,8 +347,12 @@ async function summaryView(s) {
   const stats = { km: km(s.dist), time: mmss(s.secs), pace: paceStr(avg), fastest: s.fk ? paceStr(s.fk) : '', visited: s.visited.size, total: s.pois.length };
   const cap = caption({ brand, city: c.name, km: stats.km, time: stats.time, pace: stats.pace, fastest: stats.fastest, visited: stats.visited, total: stats.total });
   const withTimeout = (p, ms, v) => Promise.race([p, new Promise(r => setTimeout(() => r(v), ms))]);
-  const copyCap = () => withTimeout((async () => { try { await navigator.clipboard.writeText(cap); return true; } catch { return false; } })(), 1200, false);
-  $('cp').onclick = async () => { $('sm').textContent = (await copyCap()) ? 'Texto copiado: pégalo en el pie de foto.' : 'No se pudo copiar automáticamente:\n' + cap; };
+  const copyCap = () => withTimeout(copyText(cap), 1200, false);
+  $('cp').onclick = async () => {
+    if (await copyCap()) { $('sm').textContent = 'Texto copiado: pégalo en el pie de foto.'; return; }
+    $('sm').textContent = 'Tu navegador no deja copiar solo: mantén pulsado el texto de abajo, elige Copiar y pégalo en Instagram.';
+    $('capbox').style.display = 'block'; $('capbox').value = cap; $('capbox').focus(); $('capbox').select();
+  };
   const shareImg = async (format) => {
     $('sm').textContent = 'Creando la imagen…';
     try {
