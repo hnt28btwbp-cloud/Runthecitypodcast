@@ -27,28 +27,120 @@ const estMinutes = () => Math.round(REAL_KM[state.km] * state.pace);
 const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.round(s % 60)).padStart(2, '0')}`;
 const paceStr = (sPerKm) => (isFinite(sPerKm) && sPerKm > 0 ? `${Math.floor(sPerKm / 60)}'${String(Math.round(sPerKm % 60)).padStart(2, '0')}"` : "--'--\"");
 
+let profileCache = null;
+async function getProfile(force = false) {
+  if (!force && profileCache) return profileCache;
+  const { data } = await sb.from('profiles').select('*').eq('id', currentUser).maybeSingle();
+  return (profileCache = data);
+}
+const PAISES = ['España', 'Alemania', 'Francia', 'Italia', 'Portugal', 'Reino Unido', 'Irlanda', 'Países Bajos', 'Bélgica', 'Suiza', 'Austria', 'Estados Unidos', 'México', 'Argentina', 'Chile', 'Colombia', 'Perú', 'Uruguay', 'Ecuador', 'Venezuela', 'Brasil', 'Marruecos', 'Otro'];
+
 function loginView(msg = '') {
   ready = true;
   app.innerHTML = `
     <button class="mini ghost back" id="lb">‹ Volver</button>
-    <h1>Entra en Run the City</h1><p class="sub">Con tu cuenta reservas días y guardas tus carreras.</p>
+    <h1>Entra en tu pasaporte</h1><p class="sub">Con tu cuenta reservas días y guardas tus carreras.</p>
     ${configured ? '' : '<div class="card msg">Falta configurar config.js con tu Supabase.</div>'}
     <input id="email" type="email" placeholder="Email" autocomplete="email">
-    <input id="pass" type="password" placeholder="Contraseña (mín. 6)" autocomplete="current-password">
-    <p class="msg" id="msg">${msg}</p>
-    <button id="in">Entrar</button><button class="ghost" id="up">Crear cuenta</button>`;
-  const creds = () => ({ email: email.value.trim(), password: pass.value });
-  const show = (t) => (document.getElementById('msg').textContent = t);
-  document.getElementById('lb').onclick = landingView;
-  document.getElementById('in').onclick = async () => {
+    <input id="pass" type="password" placeholder="Contraseña" autocomplete="current-password">
+    <p class="msg" id="msg">${esc(msg)}</p>
+    <button id="in">Entrar</button><button class="ghost" id="up">Crear mi pasaporte</button>
+    <button class="ghost" id="fp">¿Olvidaste tu contraseña?</button>`;
+  const show = (t) => ($('msg').textContent = t);
+  $('lb').onclick = landingView;
+  $('up').onclick = () => registerView();
+  $('in').onclick = async () => {
     if (!sb) return show('Configura Supabase primero.');
-    const { error } = await sb.auth.signInWithPassword(creds());
+    const { error } = await sb.auth.signInWithPassword({ email: $('email').value.trim(), password: $('pass').value });
     if (error) show('No se pudo entrar: ' + error.message);
   };
-  document.getElementById('up').onclick = async () => {
+  $('fp').onclick = async () => {
+    const email = $('email').value.trim(); if (!email) return show('Escribe tu email y vuelve a tocar «¿Olvidaste tu contraseña?».');
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: (await getBrand()).url });
+    show(error ? 'No se pudo enviar: ' + error.message : 'Te hemos enviado un email para crear una contraseña nueva.');
+  };
+}
+
+// Datos personales (los mismos en el registro y al completar el perfil)
+const personalHtml = (p = {}) => `
+  <input id="fn" placeholder="Nombre" autocomplete="given-name" value="${esc(p.first_name || '')}">
+  <input id="fl" placeholder="Apellidos" autocomplete="family-name" value="${esc(p.last_name || '')}">
+  <input id="fa" placeholder="Alias para el ranking" maxlength="24" autocomplete="nickname" value="${esc(p.display_name || '')}">
+  <input id="fp" list="paises" placeholder="País" autocomplete="country-name" value="${esc(p.country || '')}">
+  <datalist id="paises">${PAISES.map(x => `<option value="${x}">`).join('')}</datalist>
+  <input id="fc" placeholder="Ciudad (opcional)" autocomplete="address-level2" value="${esc(p.city || '')}">
+  <label class="note" for="fd">Fecha de nacimiento</label><input id="fd" type="date" autocomplete="bday" value="${esc(p.birth_date || '')}">`;
+function readPersonal() { // valida y devuelve los datos o un mensaje de error
+  const v = (id) => $(id).value.trim();
+  const d = { first_name: v('fn'), last_name: v('fl'), display_name: v('fa'), country: v('fp'), city: v('fc'), birth_date: v('fd') };
+  if (d.first_name.length < 2) return { error: 'Escribe tu nombre.' };
+  if (d.last_name.length < 2) return { error: 'Escribe tus apellidos.' };
+  if (d.display_name.length < 2) return { error: 'Elige un alias de al menos 2 letras: es el nombre que verán en el ranking.' };
+  if (!d.country) return { error: 'Indica tu país.' };
+  if (!d.birth_date) return { error: 'Indica tu fecha de nacimiento.' };
+  if ((Date.now() - new Date(d.birth_date).getTime()) / 31557600000 < 14) return { error: 'Hay que tener al menos 14 años para crear una cuenta.' };
+  return { d };
+}
+
+function registerView(msg = '') {
+  ready = true;
+  app.innerHTML = `<button class="mini ghost back" id="rb">‹ Volver</button>
+    <h1>Crea tu pasaporte</h1><p class="sub">Con estos datos personalizamos tu pasaporte y tu ranking.</p>
+    ${personalHtml()}
+    <input id="re" type="email" placeholder="Email" autocomplete="email">
+    <input id="rw" type="password" placeholder="Contraseña (mínimo 8 caracteres)" autocomplete="new-password">
+    <input id="rw2" type="password" placeholder="Repite la contraseña" autocomplete="new-password">
+    <label class="chk"><input type="checkbox" id="rt"><span>Acepto las <a href="legal.html" target="_blank">condiciones de uso y la política de privacidad</a>.</span></label>
+    <label class="chk"><input type="checkbox" id="rm"><span>Quiero recibir novedades de Run the City Podcast (opcional).</span></label>
+    <p class="msg" id="rmsg">${esc(msg)}</p><button id="rs">Crear mi pasaporte</button>`;
+  const show = (t) => ($('rmsg').textContent = t);
+  $('rb').onclick = () => loginView();
+  $('rs').onclick = async () => {
+    const r = readPersonal(); if (r.error) return show(r.error);
+    const email = $('re').value.trim(), pw = $('rw').value;
+    if (!/^\S+@\S+\.\S+$/.test(email)) return show('Escribe un email válido.');
+    if (pw.length < 8) return show('La contraseña necesita al menos 8 caracteres.');
+    if (pw !== $('rw2').value) return show('Las contraseñas no coinciden.');
+    if (!$('rt').checked) return show('Para crear la cuenta hay que aceptar las condiciones y la política de privacidad.');
     if (!sb) return show('Configura Supabase primero.');
-    const { error } = await sb.auth.signUp(creds());
-    show(error ? 'Error: ' + error.message : 'Cuenta creada. Revisa tu email si pide confirmación.');
+    $('rs').disabled = true; $('rs').textContent = 'Creando…';
+    const { data, error } = await sb.auth.signUp({ email, password: pw, options: { data: { ...r.d, marketing: $('rm').checked } } });
+    $('rs').disabled = false; $('rs').textContent = 'Crear mi pasaporte';
+    if (error) return show('No se pudo crear la cuenta: ' + error.message);
+    if (!data.session) loginView('Cuenta creada. Revisa tu email para confirmarla y después entra.');
+  };
+}
+
+async function perfilView(first = false) { // completar o editar los datos del titular
+  ready = true;
+  const p = (await getProfile(true)) || {};
+  app.innerHTML = `${first ? '' : '<button class="mini ghost back" id="pb2">‹ Pasaporte</button>'}
+    <h1>${first ? 'Completa tu pasaporte' : 'Datos del titular'}</h1><p class="sub">${first ? 'Necesitamos unos datos para personalizar tu pasaporte y tu ranking.' : 'Puedes cambiarlos cuando quieras.'}</p>
+    ${personalHtml(p)}
+    ${first ? '<label class="chk"><input type="checkbox" id="rt"><span>Acepto las <a href="legal.html" target="_blank">condiciones de uso y la política de privacidad</a>.</span></label>' : ''}
+    <label class="chk"><input type="checkbox" id="rm" ${p.marketing_opt_in ? 'checked' : ''}><span>Quiero recibir novedades (opcional).</span></label>
+    <p class="msg" id="pmsg"></p><button id="ps">Guardar</button>`;
+  if ($('pb2')) $('pb2').onclick = () => pasaporteView(1);
+  $('ps').onclick = async () => {
+    const r = readPersonal(); if (r.error) return ($('pmsg').textContent = r.error);
+    if (first && !$('rt').checked) return ($('pmsg').textContent = 'Hay que aceptar las condiciones y la política de privacidad.');
+    const row = { id: currentUser, ...r.d, birth_date: r.d.birth_date, marketing_opt_in: $('rm').checked };
+    if (first) row.terms_accepted_at = new Date().toISOString();
+    const { error } = await sb.from('profiles').upsert(row);
+    if (error) return ($('pmsg').textContent = 'No se pudo guardar: ' + error.message);
+    profileCache = null;
+    if (first) landingView(); else pasaporteView(1);
+  };
+}
+
+function recoveryView() { // llegada desde el enlace del email para crear una contraseña nueva
+  ready = true;
+  app.innerHTML = `<h1>Nueva contraseña</h1><p class="sub">Escribe la contraseña nueva para tu cuenta.</p>
+    <input id="np" type="password" placeholder="Contraseña nueva (mínimo 8)" autocomplete="new-password"><p class="msg" id="nm2"></p><button id="ns2">Guardar contraseña</button>`;
+  $('ns2').onclick = async () => {
+    if ($('np').value.length < 8) return ($('nm2').textContent = 'Necesita al menos 8 caracteres.');
+    const { error } = await sb.auth.updateUser({ password: $('np').value });
+    if (error) $('nm2').textContent = 'No se pudo cambiar: ' + error.message; else landingView();
   };
 }
 
@@ -71,7 +163,7 @@ function setupView() {
     <button class="ghost" id="demo">Probar audio</button><p class="note" id="dm"></p>
     <button class="ghost" id="out">‹ Volver a ${c.name}</button>
     <p class="note">Respeta las normas de circulación y presta atención al entorno.${c.warning ? ' ' + c.warning : ''}</p>`;
-  document.getElementById('go').onclick = runView;
+  document.getElementById('go').onclick = gateView;
   document.getElementById('demo').onclick = () => { document.getElementById('dm').textContent = new AudioEngine().demo(); };
   document.getElementById('out').onclick = () => cityView(c.slug);
 }
@@ -108,6 +200,50 @@ function confirmDelete(box, onYes) { // confirmación dentro de la propia pantal
   box.innerHTML = `<p>¿Eliminar esta carrera? También se borrarán sus fotos y notas.</p><div class="row"><button id="cy">Sí, eliminar</button><button class="ghost" id="cn">Cancelar</button></div>`;
   box.querySelector('#cn').onclick = () => { box.innerHTML = ''; };
   box.querySelector('#cy').onclick = async () => { box.querySelector('#cy').disabled = true; await onYes(); };
+}
+
+const WINDS = ['norte', 'noreste', 'este', 'sureste', 'sur', 'suroeste', 'oeste', 'noroeste'];
+function bearingTo(a, b) {
+  const r = (d) => (d * Math.PI) / 180, y = Math.sin(r(b.lng - a.lng)) * Math.cos(r(b.lat));
+  const x = Math.cos(r(a.lat)) * Math.sin(r(b.lat)) - Math.sin(r(a.lat)) * Math.cos(r(b.lat)) * Math.cos(r(b.lng - a.lng));
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+async function gateView() { // antes de empezar: te lleva hasta la salida
+  ready = true;
+  await loadLeaflet();
+  const c = state.city, data = await (await fetch(c.routeFile)).json();
+  const start = { lat: data.track[0][0], lng: data.track[0][1] };
+  app.innerHTML = `<button class="mini ghost back" id="gb">‹ Atrás</button><h1>Ve a la salida</h1><p class="sub">${esc(c.name)}</p>
+    <div id="map"></div>
+    <div class="card"><div class="big" id="gd">--</div><div class="note" id="gt">Buscando tu posición…</div></div>
+    <button class="ghost" id="gm">Cómo llegar a la salida (Mapas)</button>
+    <button class="ghost" id="gs">Empezar de todos modos</button>
+    <p class="note">Cuando llegues a la salida, el botón se activa. Respeta las normas de circulación y presta atención al entorno.</p>`;
+  const map = L.map('map', { zoomControl: false }).setView([start.lat, start.lng], 17);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, className: 'dark-tiles', attribution: '© OpenStreetMap' }).addTo(map);
+  L.polyline(data.track, { color: '#E3B04B', weight: 4, opacity: .8 }).addTo(map);
+  L.circleMarker([start.lat, start.lng], { radius: 11, color: '#fff', fillColor: '#E3B04B', fillOpacity: 1 }).bindTooltip('Salida', { permanent: true, direction: 'top' }).addTo(map);
+  const me = L.circleMarker([0, 0], { radius: 9, color: '#fff', fillColor: '#4C7BE0', fillOpacity: 1 });
+  let watch = null, fitted = false;
+  const leave = () => { if (watch !== null) navigator.geolocation.clearWatch(watch); };
+  $('gb').onclick = () => { leave(); setupView(); };
+  const apple = /iPhone|iPad|Macintosh/.test(navigator.userAgent);
+  $('gm').onclick = () => window.open(apple ? `https://maps.apple.com/?daddr=${start.lat},${start.lng}&dirflg=w` : `https://www.google.com/maps/dir/?api=1&destination=${start.lat},${start.lng}&travelmode=walking`, '_blank');
+  $('gs').onclick = () => { leave(); runView(); }; // este toque también desbloquea el audio
+  watch = navigator.geolocation.watchPosition((pos) => {
+    const p = { lat: pos.coords.latitude, lng: pos.coords.longitude }, d = haversine(p, start);
+    me.setLatLng([p.lat, p.lng]).addTo(map);
+    if (!fitted) { map.fitBounds([[p.lat, p.lng], [start.lat, start.lng]], { padding: [40, 40], maxZoom: 18 }); fitted = true; }
+    if (d <= 40) {
+      $('gd').textContent = '¡Estás en la salida!'; $('gt').textContent = 'Pulsa «Empezar» cuando quieras.';
+      $('gs').textContent = 'Empezar'; $('gs').classList.remove('ghost');
+    } else {
+      $('gd').textContent = d >= 1000 ? (d / 1000).toFixed(1).replace('.', ',') + ' km' : Math.round(d) + ' m';
+      $('gt').textContent = `Estás lejos de la salida: dirígete hacia el ${WINDS[Math.round(bearingTo(p, start) / 45) % 8]}.`;
+      $('gs').textContent = 'Empezar de todos modos'; $('gs').classList.add('ghost');
+    }
+  }, (err) => { $('gt').textContent = 'No puedo ver tu posición: ' + err.message; }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 });
 }
 
 async function shrink(file, max = 1600) { // reduce la foto para que ocupe poco al guardarla
@@ -422,8 +558,9 @@ async function pasaporteView(page) {
   app.innerHTML = `${topBar()}<p class="note" id="pb">Abriendo tu pasaporte…</p>`; bindAuth();
   let d; try { d = await loadRuns(); } catch (e) { $('pb').textContent = 'No se pudo cargar tu pasaporte: ' + e.message; return; }
   const { runs, shorts, all } = d, cities = (await getCities()).live, brand = await getBrand();
-  let alias = ''; try { const { data: pr } = await sb.from('profiles').select('display_name').eq('id', currentUser).maybeSingle(); alias = pr?.display_name || ''; } catch { /* sin alias */ }
-  const pages = [{ t: 'cover' }, ...cities.map(c => ({ t: 'city', c })), ...(shorts.length ? [{ t: 'short' }] : [])];
+  let prof = null; try { prof = await getProfile(true); } catch { /* sin perfil */ }
+  const holder = [prof?.first_name, prof?.last_name].filter(Boolean).join(' ') || prof?.display_name || 'Corredor';
+  const pages = [{ t: 'cover' }, { t: 'id' }, ...cities.map(c => ({ t: 'city', c })), ...(shorts.length ? [{ t: 'short' }] : [])];
   page = Math.max(0, Math.min(page, pages.length - 1)); state.passPage = page;
   const pg = pages[page], byId = Object.fromEntries(all.map(r => [r.id, r]));
   const km = (m) => (m / 1000).toFixed(2).replace('.', ',');
@@ -434,8 +571,23 @@ async function pasaporteView(page) {
     const stamped = cities.filter(c => doneBy(c).length).length, kmT = runs.reduce((t, r) => t + (r.distance_m || 0), 0) / 1000;
     const yearOn = brand.features?.yearSummary || new URLSearchParams(location.search).get('anual') === '1'; // oculto hasta activarlo
     body = `<div class="pp-cover">${globeSvg()}<h1>Run the City Podcast</h1><div class="pp-sub">PASAPORTE</div>
-      <p class="pp-holder">${esc(alias || 'Corredor')}</p><p class="pp-meta">${stamped} ${stamped === 1 ? 'sello' : 'sellos'} · ${kmT.toFixed(1).replace('.', ',')} km</p>
+      <p class="pp-holder">${esc(holder)}</p><p class="pp-meta">${stamped} ${stamped === 1 ? 'sello' : 'sellos'} · ${kmT.toFixed(1).replace('.', ',')} km</p>
       <button id="open">Abrir pasaporte</button>${yearOn ? '<button class="ghost" id="year">Resumen del año</button>' : ''}</div>`;
+  } else if (pg.t === 'id') {
+    let photo = '';
+    if (prof?.avatar_path) { try { const { data: sg } = await sb.storage.from('run-photos').createSignedUrl(prof.avatar_path, 3600); photo = sg?.signedUrl || ''; } catch { /* sin foto */ } }
+    const mz = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '<');
+    const num = 'RTC' + String(currentUser).replace(/-/g, '').slice(0, 8).toUpperCase();
+    const line1 = ('P<RTC' + mz(prof?.last_name) + '<<' + mz(prof?.first_name)).padEnd(36, '<').slice(0, 36);
+    const line2 = (num + '<' + mz((prof?.country || '').slice(0, 3)) + mz(prof?.birth_date)).padEnd(36, '<').slice(0, 36);
+    const f = (l, v) => `<div><small>${l}</small><b>${esc(v || '—')}</b></div>`;
+    body = `<div class="pp-page"><small class="pp-k">DATOS DEL TITULAR</small>
+      <div class="pp-id"><div class="pp-photo">${photo ? `<img src="${esc(photo)}" alt="Foto del titular">` : '<span>Foto</span>'}</div>
+        <div class="pp-fields">${f('Apellidos', prof?.last_name)}${f('Nombre', prof?.first_name)}${f('Alias', prof?.display_name)}</div></div>
+      <div class="pp-grid">${f('País', prof?.country)}${f('Ciudad', prof?.city)}${f('Nº de pasaporte', num)}${f('Expedido', prof?.created_at ? stampDate(prof.created_at) : '')}</div>
+      <input type="file" id="avf" accept="image/*" style="display:none">
+      <div class="row"><button class="ghost" id="av">${photo ? 'Cambiar foto' : 'Añadir foto'}</button><button class="ghost" id="ed">Editar datos</button></div>
+      <pre class="pp-mrz">${line1}\n${line2}</pre></div>`;
   } else if (pg.t === 'city') {
     const c = pg.c, mine = runs.filter(r => r.routes?.slug === c.routeSlug), done = doneBy(c);
     const first = done.length ? done.map(r => r.finished_at).sort()[0] : null;
@@ -446,7 +598,7 @@ async function pasaporteView(page) {
     const st = c.stamp || {};
     const stamp = stampSvg({ name: c.name, monument: st.monument || '', icon: st.icon, color: st.color, date: first ? stampDate(first) : '', uid: c.slug.replace(/[^a-z0-9]/gi, ''), pending: !first });
     const cell = (l, v) => `<div><small>${l}</small><b>${v}</b></div>`;
-    body = `<div class="pp-page"><div class="pp-head"><div><small>PÁGINA ${page} DE ${pages.filter(p => p.t === 'city').length}</small><h2>${esc(c.name)}</h2><p>${esc(c.region)}, ${esc(c.country || '')}</p></div>${stamp}</div>
+    body = `<div class="pp-page"><div class="pp-head"><div><small>PÁGINA ${page - 1} DE ${pages.filter(p => p.t === 'city').length}</small><h2>${esc(c.name)}</h2><p>${esc(c.region)}, ${esc(c.country || '')}</p></div>${stamp}</div>
       ${first ? `<div class="pp-grid">${cell('Carreras', mine.length)}${cell('Distancia total', km(kmT) + ' km')}${cell('Mejor tiempo', bestT ? mmss(bestT) : '--')}
         ${cell('Ritmo medio', paceStr(kmT > 50 ? secT / (kmT / 1000) : NaN))}${cell('Km más rápido', fks.length ? paceStr(Math.min(...fks)) : '--')}${cell('Puntos descubiertos', pois + '/' + c.pois.length)}${cell('Fotos', nPh)}${cell('Primer sello', stampDate(first))}</div>
         <h3>Mis carreras</h3>${mine.map(row).join('')}`
@@ -464,6 +616,19 @@ async function pasaporteView(page) {
   $('pbook').addEventListener('touchstart', (ev) => { x0 = ev.touches[0].clientX; }, { passive: true });
   $('pbook').addEventListener('touchend', (ev) => { if (x0 === null) return; const dx = ev.changedTouches[0].clientX - x0; x0 = null; if (dx < -60 && page < pages.length - 1) pasaporteView(page + 1); else if (dx > 60 && page > 0) pasaporteView(page - 1); }, { passive: true });
   if ($('open')) $('open').onclick = () => pasaporteView(1);
+  if ($('ed')) $('ed').onclick = () => perfilView(false);
+  if ($('av')) {
+    $('av').onclick = () => $('avf').click();
+    $('avf').onchange = async () => {
+      const file = $('avf').files[0]; if (!file) return; $('av').textContent = 'Subiendo…';
+      try {
+        const path = `${currentUser}/avatar.jpg`;
+        const { error: ue } = await sb.storage.from('run-photos').upload(path, await shrink(file, 600), { contentType: 'image/jpeg', upsert: true });
+        if (ue) throw ue;
+        await sb.from('profiles').upsert({ id: currentUser, avatar_path: path }); profileCache = null; pasaporteView(page);
+      } catch { $('av').textContent = 'No se pudo subir la foto'; }
+    };
+  }
   if ($('year')) $('year').onclick = yearView;
   if ($('goc')) $('goc').onclick = () => cityView($('goc').dataset.c);
   app.querySelectorAll('button[data-run]').forEach(b => b.onclick = () => runDetail(b.dataset.run));
@@ -617,11 +782,18 @@ if (!sb) landingView();
 else {
   landingView(); // se ve al instante; si hay sesión, se actualiza al llegar el evento
   // Se aplaza con setTimeout y se ignoran eventos repetidos del mismo usuario (evita bloqueos y reinicios en plena carrera).
-  const route = () => { if (afterLogin && currentUser) { const f = afterLogin; afterLogin = null; f(); } else landingView(); };
-  sb.auth.onAuthStateChange((_e, session) => setTimeout(() => {
+  const route = async () => {
+    if (currentUser) { // si es una cuenta sin datos personales (anterior al registro nuevo), se piden primero
+      let p = null; try { p = await getProfile(true); } catch { /* sin red */ }
+      if (!p || !p.first_name) return perfilView(true);
+    }
+    if (afterLogin && currentUser) { const f = afterLogin; afterLogin = null; f(); } else landingView();
+  };
+  sb.auth.onAuthStateChange((ev, session) => setTimeout(() => {
+    if (ev === 'PASSWORD_RECOVERY') { recoveryView(); return; }
     const uid = session?.user?.id ?? null;
     if (ready && uid === currentUser) return;
-    currentUser = uid; route();
+    currentUser = uid; profileCache = null; route();
   }, 0));
   setTimeout(async () => { // plan B si no llega ningún evento
     if (ready) return;

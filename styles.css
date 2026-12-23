@@ -81,3 +81,10 @@ details summary{cursor:pointer;padding:6px 0}.cbox:empty{display:none}.cbox{marg
 .stamps{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;background:#F3EFE6;padding:10px;border-radius:14px}.stamps .stamp{width:100%;height:auto}
 
 .pp-nav button{font-size:32px;line-height:1;padding:8px}
+
+.chk{display:flex;gap:10px;align-items:flex-start;margin:10px 0;color:var(--mut);font-size:15px}.chk input{width:22px;height:22px;margin:2px 0 0;flex:none}.chk a{color:var(--acc)}
+.pp-k{color:#7b819a;letter-spacing:.14em;font-size:12px}
+.pp-id{display:flex;gap:14px;margin:12px 0}.pp-photo{width:112px;height:140px;flex:none;background:#e4dfd2;border:1.5px solid #b9bccb;border-radius:6px;display:flex;align-items:center;justify-content:center;color:#7b819a;overflow:hidden}
+.pp-photo img{width:100%;height:100%;object-fit:cover}.pp-fields{flex:1;display:grid;gap:8px}
+.pp-fields small,.pp-grid small{display:block;color:#7b819a;font-size:11px;letter-spacing:.08em;text-transform:uppercase}.pp-fields b{font:800 22px 'Barlow Condensed',sans-serif;line-height:1.05}
+.pp-mrz{font:13px/1.5 ui-monospace,Menlo,monospace;color:#1c2340;letter-spacing:.06em;background:#e9e4d6;border-radius:6px;padding:10px;margin:14px 0 0;overflow:hidden;white-space:pre}

@@ -8,7 +8,7 @@ export class AudioEngine {
     this.mutedGuide = false; this.mutedPodcast = false; this.mutedMusic = false;
     this.queue = []; this.busy = null; this.speaking = false; this.hold = false; this.fails = 0; // busy: 'guide' | 'narr' | null
     this.pending = null; this.narr = null; this.narrPaused = false; this.onMissing = null; this.onError = null;
-    this.log = []; this.onLog = null;
+    this.log = []; this.onLog = null; this.refs = new Set();
   }
   _log(m) { // diario de eventos de audio para el panel de diagnóstico
     const d = new Date(), t = [d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
@@ -60,9 +60,10 @@ export class AudioEngine {
   }
   _speak(text, done) {
     const u = new SpeechSynthesisUtterance(text); u.lang = 'es-ES'; u.rate = 1.0;
-    let fin = false, timer = null;
+    let fin = false, timer = null; const t0 = Date.now();
+    this.refs.add(u); // referencia fuerte: si no, el navegador puede eliminar la voz a mitad de frase y cortarla
     // Pausa de 150 ms antes de la siguiente voz: en iPhone, encadenar una voz dentro del «fin» de la anterior la deja colgada.
-    const end = (ok, real) => { if (fin) return; fin = true; clearTimeout(timer); setTimeout(() => done(ok, real), 150); };
+    const end = (ok, real) => { if (fin) return; fin = true; clearTimeout(timer); setTimeout(() => this.refs.delete(u), 2000); setTimeout(() => done(ok, real), 150); };
     timer = setTimeout(() => { // vigilante: si la voz no responde, se reinicia en lugar de bloquear todo el audio
       if (fin) return;
       this._log('voz: sin respuesta, reinicio');
@@ -70,7 +71,11 @@ export class AudioEngine {
       end(false, true);
     }, Math.max(5000, text.length * 120));
     this._log('voz: «' + text.slice(0, 28) + '…»');
-    u.onend = () => { this._log('voz: fin'); end(true, false); };
+    u.onend = () => {
+      const dt = Date.now() - t0;
+      this._log(`voz: fin (${(dt / 1000).toFixed(1)} s)` + (dt < text.length * 25 ? ' ⚠ muy corta' : ''));
+      end(true, false);
+    };
     u.onerror = (ev) => {
       const er = ev && ev.error, real = !!er && er !== 'canceled' && er !== 'interrupted';
       this._log('voz: ' + (real ? 'ERROR ' : 'interrumpida ') + (er || ''));
