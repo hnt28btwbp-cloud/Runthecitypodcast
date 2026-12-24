@@ -33,6 +33,7 @@ async function getProfile(force = false) {
   const { data } = await sb.from('profiles').select('*').eq('id', currentUser).maybeSingle();
   return (profileCache = data);
 }
+const dbHint = (m) => (/schema cache|column/i.test(m) ? 'falta ejecutar la migración 009 en Supabase (añade las columnas de los datos del titular)' : m);
 const PAISES = ['España', 'Alemania', 'Francia', 'Italia', 'Portugal', 'Reino Unido', 'Irlanda', 'Países Bajos', 'Bélgica', 'Suiza', 'Austria', 'Estados Unidos', 'México', 'Argentina', 'Chile', 'Colombia', 'Perú', 'Uruguay', 'Ecuador', 'Venezuela', 'Brasil', 'Marruecos', 'Otro'];
 
 function loginView(msg = '') {
@@ -127,7 +128,7 @@ async function perfilView(first = false) { // completar o editar los datos del t
     const row = { id: currentUser, ...r.d, birth_date: r.d.birth_date, marketing_opt_in: $('rm').checked };
     if (first) row.terms_accepted_at = new Date().toISOString();
     const { error } = await sb.from('profiles').upsert(row);
-    if (error) return ($('pmsg').textContent = 'No se pudo guardar: ' + error.message);
+    if (error) return ($('pmsg').textContent = 'No se pudo guardar: ' + dbHint(error.message));
     profileCache = null;
     if (first) landingView(); else pasaporteView(1);
   };
@@ -783,9 +784,10 @@ else {
   landingView(); // se ve al instante; si hay sesión, se actualiza al llegar el evento
   // Se aplaza con setTimeout y se ignoran eventos repetidos del mismo usuario (evita bloqueos y reinicios en plena carrera).
   const route = async () => {
-    if (currentUser) { // si es una cuenta sin datos personales (anterior al registro nuevo), se piden primero
-      let p = null; try { p = await getProfile(true); } catch { /* sin red */ }
-      if (!p || !p.first_name) return perfilView(true);
+    if (currentUser) { // las cuentas anteriores al registro nuevo ven UNA vez la pantalla para completar sus datos
+      let p = null, fail = false;
+      try { const r = await sb.from('profiles').select('first_name').eq('id', currentUser).maybeSingle(); p = r.data; fail = !!r.error; } catch { fail = true; }
+      if (!fail && (!p || !p.first_name)) return perfilView(true); // si la consulta falla (sin red o sin migración), no se bloquea a nadie
     }
     if (afterLogin && currentUser) { const f = afterLogin; afterLogin = null; f(); } else landingView();
   };
