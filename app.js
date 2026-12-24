@@ -1,9 +1,9 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.39.7/+esm';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
-import { RouteProgress, haversine } from './geofence.js';
+import { RouteProgress, haversine, distanceToPolyline } from './geofence.js';
 import { AudioEngine } from './audio.js';
 import { detectTurns } from './nav.js';
-import { splits, fastestKm, toGpx, kmMessage } from './stats.js';
+import { splits, fastestKm, toGpx, kmMessage, spokenDistance } from './stats.js';
 import { makeCard, caption } from './share.js';
 import { stampSvg, stampDate, globeSvg } from './stamps.js';
 import * as cfg from './config.js';
@@ -210,28 +210,58 @@ function bearingTo(a, b) {
   return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
 }
 
-async function gateView() { // antes de empezar: te lleva hasta la salida
+// ---------- Ir hasta la salida con nuestro propio mapa y nuestra propia voz ----------
+const MOD = { left: 'a la izquierda', right: 'a la derecha', 'slight left': 'ligeramente a la izquierda', 'slight right': 'ligeramente a la derecha', 'sharp left': 'muy cerrado a la izquierda', 'sharp right': 'muy cerrado a la derecha' };
+export function stepText(st) { // instrucción en español a partir de un paso del cálculo de ruta a pie
+  const m = st.maneuver || {}, nm = st.name ? ` por ${st.name}` : '';
+  if (m.type === 'arrive') return 'Has llegado a la salida';
+  if (m.type === 'depart') return st.name ? `Echa a andar por ${st.name}` : 'Echa a andar hacia la salida';
+  if (m.modifier === 'uturn') return 'Da media vuelta';
+  if (m.type === 'roundabout' || m.type === 'rotary') return `En la rotonda, toma la salida ${m.exit || ''}${nm}`.replace('  ', ' ');
+  if (!m.modifier || m.modifier === 'straight' || m.type === 'continue' || m.type === 'new name') return `Sigue recto${nm}`;
+  return `Gira ${MOD[m.modifier] || ''}${nm}`;
+}
+async function footRoute(from, to) { // ruta andando entre dos puntos, con pasos (servicio abierto basado en OpenStreetMap)
+  const url = `https://routing.openstreetmap.de/routed-foot/route/v1/foot/${from.lng},${from.lat};${to.lng},${to.lat}?overview=full&geometries=geojson&steps=true`;
+  const j = await (await fetch(url)).json();
+  if (j.code !== 'Ok') throw new Error(j.code);
+  const r = j.routes[0];
+  return { line: r.geometry.coordinates.map(([lng, lat]) => [lat, lng]), steps: r.legs[0].steps, distance: r.distance };
+}
+
+async function gateView() { // antes de empezar: te lleva hasta la salida con voz y mapa propios
   ready = true;
+  const gaudio = new AudioEngine();
+  gaudio.unlock(null, 'Te guío hasta la salida.'); // dentro del toque: desbloquea la voz
   await loadLeaflet();
   const c = state.city, data = await (await fetch(c.routeFile)).json();
   const start = { lat: data.track[0][0], lng: data.track[0][1] };
   app.innerHTML = `<button class="mini ghost back" id="gb">‹ Atrás</button><h1>Ve a la salida</h1><p class="sub">${esc(c.name)}</p>
     <div id="map"></div>
     <div class="card"><div class="big" id="gd">--</div><div class="note" id="gt">Buscando tu posición…</div></div>
-    <button class="ghost" id="gm">Cómo llegar a la salida (Mapas)</button>
+    <button class="ghost" id="gv">Indicaciones por voz: ON</button>
     <button class="ghost" id="gs">Empezar de todos modos</button>
-    <p class="note">Cuando llegues a la salida, el botón se activa. Respeta las normas de circulación y presta atención al entorno.</p>`;
+    <p class="note">Te guiamos con el mapa y la voz hasta la salida. Respeta las normas de circulación y presta atención al entorno.</p>`;
   const map = L.map('map', { zoomControl: false }).setView([start.lat, start.lng], 17);
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, className: 'dark-tiles', attribution: '© OpenStreetMap' }).addTo(map);
   L.polyline(data.track, { color: '#E3B04B', weight: 4, opacity: .8 }).addTo(map);
   L.circleMarker([start.lat, start.lng], { radius: 11, color: '#fff', fillColor: '#E3B04B', fillOpacity: 1 }).bindTooltip('Salida', { permanent: true, direction: 'top' }).addTo(map);
   const me = L.circleMarker([0, 0], { radius: 9, color: '#fff', fillColor: '#4C7BE0', fillOpacity: 1 });
-  let watch = null, fitted = false;
-  const leave = () => { if (watch !== null) navigator.geolocation.clearWatch(watch); };
+  let watch = null, fitted = false, plan = null, planLayer = null, nextStep = 1, lastReq = 0, requesting = false, routeFailed = false, arrived = false, straightAt = Infinity;
+  const leave = () => { if (watch !== null) navigator.geolocation.clearWatch(watch); gaudio.stop(); };
   $('gb').onclick = () => { leave(); setupView(); };
-  const apple = /iPhone|iPad|Macintosh/.test(navigator.userAgent);
-  $('gm').onclick = () => window.open(apple ? `https://maps.apple.com/?daddr=${start.lat},${start.lng}&dirflg=w` : `https://www.google.com/maps/dir/?api=1&destination=${start.lat},${start.lng}&travelmode=walking`, '_blank');
-  $('gs').onclick = () => { leave(); runView(); }; // este toque también desbloquea el audio
+  $('gv').onclick = () => { const m = !gaudio.muted[1]; gaudio.setMuted(1, m); $('gv').textContent = `Indicaciones por voz: ${m ? 'OFF' : 'ON'}`; };
+  $('gs').onclick = () => { leave(); runView(); }; // este toque también desbloquea el audio de la carrera
+  const requestRoute = async (p) => { // pide (o recalcula) el camino andando hasta la salida
+    if (requesting || Date.now() - lastReq < 15000) return;
+    requesting = true; lastReq = Date.now();
+    try {
+      plan = await footRoute(p, start); nextStep = 1; routeFailed = false;
+      if (planLayer) map.removeLayer(planLayer);
+      planLayer = L.polyline(plan.line, { color: '#4C7BE0', weight: 5, dashArray: '8 8' }).addTo(map);
+      const s0 = plan.steps[0]; gaudio.say(`${stepText(s0)}, durante ${spokenDistance(s0.distance)}.`, 1);
+    } catch { plan = null; routeFailed = true; } finally { requesting = false; }
+  };
   watch = navigator.geolocation.watchPosition((pos) => {
     const p = { lat: pos.coords.latitude, lng: pos.coords.longitude }, d = haversine(p, start);
     me.setLatLng([p.lat, p.lng]).addTo(map);
@@ -239,10 +269,25 @@ async function gateView() { // antes de empezar: te lleva hasta la salida
     if (d <= 40) {
       $('gd').textContent = '¡Estás en la salida!'; $('gt').textContent = 'Pulsa «Empezar» cuando quieras.';
       $('gs').textContent = 'Empezar'; $('gs').classList.remove('ghost');
-    } else {
-      $('gd').textContent = d >= 1000 ? (d / 1000).toFixed(1).replace('.', ',') + ' km' : Math.round(d) + ' m';
-      $('gt').textContent = `Estás lejos de la salida: dirígete hacia el ${WINDS[Math.round(bearingTo(p, start) / 45) % 8]}.`;
-      $('gs').textContent = 'Empezar de todos modos'; $('gs').classList.add('ghost');
+      if (!arrived) { arrived = true; gaudio.say('Has llegado a la salida. Pulsa Empezar cuando quieras.', 1); }
+      return;
+    }
+    arrived = false;
+    $('gd').textContent = d >= 1000 ? (d / 1000).toFixed(1).replace('.', ',') + ' km' : Math.round(d) + ' m';
+    $('gs').textContent = 'Empezar de todos modos'; $('gs').classList.add('ghost');
+    const off = plan ? distanceToPolyline(p, plan.line.map(([lat, lng]) => ({ lat, lng }))) : Infinity;
+    if (!plan || off > 40) requestRoute(p); // primera vez, o si te has salido del camino
+    if (plan && off <= 40 && nextStep < plan.steps.length) {
+      const st = plan.steps[nextStep], [lng, lat] = st.maneuver.location, dm = haversine(p, { lat, lng });
+      $('gt').textContent = `${stepText(st)} (en ${Math.round(dm)} m)`;
+      if (dm <= 60) { gaudio.say(`${dm > 25 ? 'En unos ' + Math.round(dm / 10) * 10 + ' metros, ' : ''}${stepText(st).replace(/^./, ch => ch.toLowerCase())}.`, 1); nextStep++; }
+    } else if (!plan && !routeFailed) {
+      $('gt').textContent = 'Calculando el camino hasta la salida…';
+    } else if (!plan) { // plan B si no hay servicio de rutas: distancia y dirección en línea recta
+      const dir = WINDS[Math.round(bearingTo(p, start) / 45) % 8];
+      $('gt').textContent = `Estás lejos de la salida: dirígete hacia el ${dir}.`;
+      const mark = [500, 300, 150, 80].find(x => d <= x && x < straightAt);
+      if (mark) { straightAt = mark; gaudio.say(`Estás a ${spokenDistance(d)} de la salida, hacia el ${dir}.`, 1); }
     }
   }, (err) => { $('gt').textContent = 'No puedo ver tu posición: ' + err.message; }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 });
 }
@@ -271,7 +316,7 @@ async function runView() {
   const progress = new RouteProgress(pois, provisional ? [] : track);
   const turns = provisional ? [] : detectTurns(track);
   let ti = 0, halfSaid = false, twoKmSaid = false, finSaid = false;
-  let kmDone = 0, kmMarkS = 0, kmOn = true; // aviso al completar cada kilómetro
+  let kmDone = 0, kmMarkS = 0; // aviso al completar cada kilómetro
   app.innerHTML = `${provisional ? '<p class="note warn">Ruta provisional: sin avisos de giro ni de desvío.</p>' : ''}
     <div id="map"></div>
     <div class="stats"><div><b id="t">00:00</b><small>Tiempo</small></div>
@@ -280,8 +325,9 @@ async function runView() {
       <div class="alert" id="alert"></div><div class="note" id="left"></div><div class="note warn" id="wl"></div></div>
     <button id="au" style="display:none">Activar audio</button>
     <div class="card" id="pz" style="display:none"><b>En pausa</b><p class="note">Todo está en pausa mientras haces la foto.</p><button id="go2">Continuar</button></div>
-    <div class="row"><button class="ghost" id="pp">Podcast ❚❚</button><button class="ghost" id="mp">Podcast: ON</button><button class="ghost" id="mg">Guía: ON</button></div>
-    <div class="row"><button class="ghost" id="mm">Música: ON</button><button class="ghost" id="mk">Km: ON</button><button class="ghost" id="cam">📷 Foto</button></div>
+    <div class="row"><button class="ghost" id="l1">Indicaciones: ON</button><button class="ghost" id="l2">Puntos: ON</button></div>
+    <div class="row"><button class="ghost" id="l3">Carrera: ON</button><button class="ghost" id="l4">Música: ON</button></div>
+    <div class="row"><button class="ghost" id="pp">⏸ Pausar audio</button><button class="ghost" id="cam">📷 Foto</button></div>
     <input type="file" id="shot" accept="image/*" capture="environment" style="display:none">
     <details class="note"><summary>Diagnóstico de audio</summary><pre id="dg" style="white-space:pre-wrap;font-size:12px;margin:6px 0"></pre></details>
     <button class="ghost" id="stop">TERMINAR</button>`;
@@ -320,16 +366,14 @@ async function runView() {
   $('au').onclick = () => { audio.lastError = null; audio.unlock('audio/musica.mp3', 'Audio activado.'); $('au').style.display = 'none'; };
   const handle = (e) => {
     const al = $('alert');
-    if (e.type === 'poi_approach') { al.textContent = `Llegando a ${e.poi.name} (${e.distM} m)`; audio.say(`Llegando a ${e.poi.name}`); }
-    if (e.type === 'poi_enter') { schedule(e.poi.id); visited.add(e.poi.id); al.textContent = `Estás en ${e.poi.name}`; $('next').textContent = nextName(); audio.play(e.poi.id, e.poi.script); }
-    if (e.type === 'off_route') { al.textContent = `Te has desviado de la ruta (${e.distM} m)`; audio.say('Te has desviado de la ruta'); }
-    if (e.type === 'back_on_route') { al.textContent = 'De vuelta en la ruta'; audio.say('De vuelta en la ruta'); }
+    if (e.type === 'poi_approach') { al.textContent = `Llegando a ${e.poi.name} (${e.distM} m)`; audio.say(`Llegando a ${e.poi.name}`, 1); }
+    if (e.type === 'poi_enter') { schedule(e.poi.id); visited.add(e.poi.id); al.textContent = `Estás en ${e.poi.name}`; $('next').textContent = nextName(); audio.play(e.poi.id, e.poi.script, 2); }
+    if (e.type === 'off_route') { al.textContent = `Te has desviado de la ruta (${e.distM} m)`; audio.say('Te has desviado de la ruta', 1); }
+    if (e.type === 'back_on_route') { al.textContent = 'De vuelta en la ruta'; audio.say('De vuelta en la ruta', 1); }
   };
-  $('pp').onclick = () => { $('pp').textContent = audio.togglePause() ? 'Podcast ▶' : 'Podcast ❚❚'; };
-  $('mp').onclick = () => { const m = !audio.mutedPodcast; audio.setMutedPodcast(m); $('mp').textContent = 'Podcast: ' + (m ? 'OFF' : 'ON'); };
-  $('mm').onclick = () => { const m = !audio.mutedMusic; audio.setMutedMusic(m); $('mm').textContent = 'Música: ' + (m ? 'OFF' : 'ON'); };
-  $('mk').onclick = () => { kmOn = !kmOn; $('mk').textContent = 'Km: ' + (kmOn ? 'ON' : 'OFF'); };
-  $('mg').onclick = () => { const m = !audio.mutedGuide; audio.setMutedGuide(m); $('mg').textContent = 'Guía: ' + (m ? 'OFF' : 'ON'); };
+  const LV = { 1: 'Indicaciones', 2: 'Puntos', 3: 'Carrera', 4: 'Música' };
+  [1, 2, 3, 4].forEach(n => { $('l' + n).onclick = () => { const m = !audio.muted[n]; audio.setMuted(n, m); $('l' + n).textContent = `${LV[n]}: ${m ? 'OFF' : 'ON'}`; }; });
+  $('pp').onclick = () => { $('pp').textContent = audio.togglePause() ? '▶ Reanudar audio' : '⏸ Pausar audio'; };
 
   // Cámara: pausa el tiempo, la distancia y el audio; al terminar la foto (o tocar «Continuar») todo sigue
   const pauseRun = () => { if (paused) return; paused = true; pauseStart = Date.now(); audio.pauseAll(); $('pz').style.display = 'block'; };
@@ -349,7 +393,7 @@ async function runView() {
     resumeRun();
   };
 
-  if (data.intro) audio.play(data.intro.id, data.intro.script);
+  if (data.intro) audio.play(data.intro.id, data.intro.script, 2);
   schedule('start');
   const watchId = navigator.geolocation.watchPosition((pos) => {
     if (paused) return;
@@ -362,15 +406,15 @@ async function runView() {
       else { const d = haversine(last, p); if (d >= 3) { if (d < 100) { dist += d; rec.push({ lat, lng, t }); } last = p; } }
     }
     progress.update(p, accuracy).forEach(handle);
-    if (sched.length && dist >= sched[0].at && !audio.isBusy()) { const it = sched.shift(); audio.play(it.id, it.script); }
+    if (sched.length && dist >= sched[0].at && !audio.isBusy()) { const it = sched.shift(); audio.play(it.id, it.script, 3); }
     const tn = turns[ti];
-    if (tn && haversine(p, tn.pt) <= 70) { audio.say(tn.dir === 'vuelta' ? 'En unos 50 metros, da media vuelta' : `En unos 50 metros, gira a la ${tn.dir}`); ti++; }
-    if (!halfSaid && dist >= data.distanceM / 2) { halfSaid = true; audio.say('Has completado la mitad del recorrido'); }
-    if (!twoKmSaid && data.distanceM - dist <= 2000 && dist > 1000) { twoKmSaid = true; audio.say('Quedan 2 kilómetros para terminar'); }
-    if (!finSaid && dist >= data.distanceM * 0.9 && haversine(p, track[track.length - 1]) <= 40) { finSaid = true; if (data.outro) audio.play(data.outro.id, data.outro.script); else audio.say('Has completado el recorrido. ¡Buen trabajo!'); }
+    if (tn && haversine(p, tn.pt) <= 70) { audio.say(tn.dir === 'vuelta' ? 'En unos 50 metros, da media vuelta' : `En unos 50 metros, gira a la ${tn.dir}`, 1); ti++; }
+    if (!halfSaid && dist >= data.distanceM / 2) { halfSaid = true; audio.say('Has completado la mitad del recorrido', 3); }
+    if (!twoKmSaid && data.distanceM - dist <= 2000 && dist > 1000) { twoKmSaid = true; audio.say('Quedan 2 kilómetros para terminar', 3); }
+    if (!finSaid && dist >= data.distanceM * 0.9 && haversine(p, track[track.length - 1]) <= 40) { finSaid = true; if (data.outro) audio.play(data.outro.id, data.outro.script, 2); else audio.say('Has completado el recorrido. ¡Buen trabajo!', 1); }
     while (dist >= (kmDone + 1) * 1000) { // cada kilómetro: tiempo, ritmo medio, último km y lo que queda
       kmDone++; const sec = elapsedMs() / 1000;
-      if (kmOn && data.distanceM - dist > 150) { const msg = kmMessage({ km: kmDone, elapsedS: sec, distM: dist, totalM: data.distanceM, lastSplitS: sec - kmMarkS }); audio.say(msg); $('alert').textContent = msg; }
+      if (data.distanceM - dist > 150) { const msg = kmMessage({ km: kmDone, elapsedS: sec, distM: dist, totalM: data.distanceM, lastSplitS: sec - kmMarkS }); audio.say(msg, 3); $('alert').textContent = msg; }
       kmMarkS = sec;
     }
     $('d').textContent = (dist / 1000).toFixed(2).replace('.', ',');
