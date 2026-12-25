@@ -1,0 +1,6 @@
+{
+ "styles": [
+  { "id": "suave", "name": "Suave", "file": "audio/musica.mp3", "credit": "" },
+  { "id": "energica", "name": "Enérgica", "file": "audio/musica-energica.mp3", "credit": "" }
+ ]
+}
