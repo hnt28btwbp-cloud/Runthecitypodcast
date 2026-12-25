@@ -19,6 +19,31 @@ const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt
 const today = () => new Date().toLocaleDateString('sv-SE'); // AAAA-MM-DD, hora local
 const fmtDay = (d) => new Date(d + 'T12:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
 let citiesCache = null;
+const MUSIC_KEY = 'rtc_music';
+const getMusicPref = () => { try { return localStorage.getItem(MUSIC_KEY) || 'suave'; } catch { return 'suave'; } };
+let musicCache = null;
+async function getMusic() { // estilos de data/music.json; solo se ofrecen los que tienen archivo subido
+  if (musicCache) return musicCache;
+  let styles = []; try { styles = (await (await fetch('data/music.json')).json()).styles || []; } catch { /* sin lista */ }
+  musicCache = await Promise.all(styles.map(async (s) => { let ok = false; try { ok = (await fetch(s.file, { method: 'HEAD' })).ok; } catch { /* sin red */ } return { ...s, ok }; }));
+  return musicCache;
+}
+async function renderMusic() {
+  const box = document.getElementById('mstyles'); if (!box) return;
+  const styles = await getMusic();
+  const apply = (id, save) => {
+    const s = styles.find(x => x.id === id && x.ok);
+    state.musicUrl = s ? s.file : null; state.musicCredit = s?.credit || '';
+    if (save) { try { localStorage.setItem(MUSIC_KEY, id); } catch { /* sin almacenamiento */ } }
+    box.innerHTML = [...styles, { id: 'sin', name: 'Sin música', ok: true }].map(x =>
+      `<button class="opt ${(s ? s.id === x.id : x.id === 'sin') ? 'on' : ''}" data-m="${esc(x.id)}" ${x.ok ? '' : 'disabled'}>${esc(x.name)}${x.ok ? '' : ' (sin archivo)'}</button>`).join('');
+    document.getElementById('mcred').textContent = s?.credit ? 'Música: ' + s.credit : '';
+  };
+  box.onclick = (ev) => { const b = ev.target.closest?.('button[data-m]'); if (b && !b.disabled) apply(b.dataset.m, true); };
+  const pref = getMusicPref();
+  apply(styles.find(x => x.id === pref && x.ok) ? pref : (pref === 'sin' ? 'sin' : (styles.find(x => x.ok)?.id || 'sin')), false);
+}
+
 let brandCache = null;
 const getBrand = async () => (brandCache ||= await (await fetch('data/brand.json')).json());
 const getCities = async () => (citiesCache ||= await (await fetch('data/cities.json')).json());
@@ -160,11 +185,13 @@ function setupView() {
     <h1>${c.name}</h1><p class="sub">Circuito cerrado con guía turístico en tus auriculares.</p>
     <div class="card"><div class="note">Tiempo estimado a tu ritmo (${String(c.distanceKm).replace('.', ',')} km)</div><div class="big">${lo}–${hi} min</div>
       <div class="note">${c.provisional ? 'Ruta provisional en pruebas: no la uses para navegar' : 'Circuito cerrado en ' + c.name}</div></div>
+    <h2>Música de fondo</h2><div class="row" id="mstyles"><span class="note">Cargando…</span></div><p class="note" id="mcred"></p>
     <button id="go" ${state.accessToday ? '' : 'disabled'}>Iniciar run</button>
     <button class="ghost" id="demo">Probar audio</button><p class="note" id="dm"></p>
     <button class="ghost" id="out">‹ Volver a ${c.name}</button>
     <p class="note">Respeta las normas de circulación y presta atención al entorno.${c.warning ? ' ' + c.warning : ''}</p>`;
   document.getElementById('go').onclick = gateView;
+  renderMusic();
   document.getElementById('demo').onclick = () => { document.getElementById('dm').textContent = new AudioEngine().demo(); };
   document.getElementById('out').onclick = () => cityView(c.slug);
 }
@@ -307,7 +334,7 @@ async function runView() {
   const audio = new AudioEngine();
   // Dentro del toque en «Iniciar run»: desbloquea el audio y dice ya la primera frase.
   // En iPhone, si la primera voz se pide después de esperar la red, el navegador la bloquea y no suena nada.
-  audio.unlock('audio/musica.mp3', 'Empezamos. Respeta las normas de circulación y presta atención al entorno.' + (state.city.warning ? ' ' + state.city.warning : ''));
+  audio.unlock(state.musicUrl || null, 'Empezamos. Respeta las normas de circulación y presta atención al entorno.' + (state.city.warning ? ' ' + state.city.warning : ''));
   await loadLeaflet();
   const data = await (await fetch(state.city.routeFile)).json();
   const track = data.track.map(([lat, lng]) => ({ lat, lng }));
@@ -363,7 +390,7 @@ async function runView() {
   audio.onMissing = () => { $('alert').textContent += ' · Audio de este punto en preparación'; };
   audio.onError = (er) => { $('alert').textContent = `Audio bloqueado por el navegador (${er}). Toca «Activar audio».`; $('au').style.display = 'block'; };
   if (audio.lastError) audio.onError(audio.lastError);
-  $('au').onclick = () => { audio.lastError = null; audio.unlock('audio/musica.mp3', 'Audio activado.'); $('au').style.display = 'none'; };
+  $('au').onclick = () => { audio.lastError = null; audio.unlock(state.musicUrl || null, 'Audio activado.'); $('au').style.display = 'none'; };
   const handle = (e) => {
     const al = $('alert');
     if (e.type === 'poi_approach') { al.textContent = `Llegando a ${e.poi.name} (${e.distM} m)`; audio.say(`Llegando a ${e.poi.name}`, 1); }
@@ -371,6 +398,8 @@ async function runView() {
     if (e.type === 'off_route') { al.textContent = `Te has desviado de la ruta (${e.distM} m)`; audio.say('Te has desviado de la ruta', 1); }
     if (e.type === 'back_on_route') { al.textContent = 'De vuelta en la ruta'; audio.say('De vuelta en la ruta', 1); }
   };
+  if (!state.musicUrl) { $('l4').textContent = 'Música: no'; $('l4').disabled = true; }
+  else if (state.musicCredit) $('alert').textContent = 'Música: ' + state.musicCredit;
   const LV = { 1: 'Indicaciones', 2: 'Puntos', 3: 'Carrera', 4: 'Música' };
   [1, 2, 3, 4].forEach(n => { $('l' + n).onclick = () => { const m = !audio.muted[n]; audio.setMuted(n, m); $('l' + n).textContent = `${LV[n]}: ${m ? 'OFF' : 'ON'}`; }; });
   $('pp').onclick = () => { $('pp').textContent = audio.togglePause() ? '▶ Reanudar audio' : '⏸ Pausar audio'; };
