@@ -377,16 +377,17 @@ async function runView() {
     sched.length = 0;
     interludes.filter(i => i.after === anchor).sort((x, y) => x.atM - y.atM).forEach(i => sched.push({ ...i, at: dist + i.atM }));
   };
+  const dg = () => { $('dg').textContent = audio.log.slice(-7).join('\n') + '\n' + audio.musicInfo(); };
   const nextName = () => progress.pois[progress.nextIndex]?.name || 'No quedan más puntos con audio';
   $('next').textContent = nextName();
-  const ticker = setInterval(() => { $('t').textContent = mmss(elapsedMs() / 1000); }, 1000);
+  const ticker = setInterval(() => { $('t').textContent = mmss(elapsedMs() / 1000); dg(); }, 1000);
 
   const getWake = async () => { try { wake = await navigator.wakeLock.request('screen'); } catch { $('wl').textContent = 'No se pudo mantener la pantalla encendida: no la bloquees.'; } };
   if ('wakeLock' in navigator) getWake(); else $('wl').textContent = 'Tu navegador no mantiene la pantalla encendida: no la bloquees.';
   const onVis = () => { if (document.visibilityState === 'visible') { audio.ctx?.resume?.(); if ('wakeLock' in navigator) getWake(); } };
   document.addEventListener('visibilitychange', onVis);
 
-  audio.onLog = () => { $('dg').textContent = audio.log.slice(-8).join('\n'); };
+  audio.onLog = dg;
   audio.onMissing = () => { $('alert').textContent += ' · Audio de este punto en preparación'; };
   audio.onError = (er) => { $('alert').textContent = `Audio bloqueado por el navegador (${er}). Toca «Activar audio».`; $('au').style.display = 'block'; };
   if (audio.lastError) audio.onError(audio.lastError);
