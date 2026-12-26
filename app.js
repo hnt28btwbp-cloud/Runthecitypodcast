@@ -1,14 +1,15 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.39.7/+esm';
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
-import { RouteProgress, haversine, distanceToPolyline } from './geofence.js';
-import { AudioEngine } from './audio.js';
-import { detectTurns } from './nav.js';
-import { splits, fastestKm, toGpx, kmMessage, spokenDistance } from './stats.js';
-import { makeCard, caption } from './share.js';
-import { stampSvg, stampDate, globeSvg } from './stamps.js';
-import * as cfg from './config.js';
-import { ROUTE_ART } from './art.js';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v=20261226a';
+import { RouteProgress, haversine, distanceToPolyline } from './geofence.js?v=20261226a';
+import { AudioEngine } from './audio.js?v=20261226a';
+import { detectTurns } from './nav.js?v=20261226a';
+import { splits, fastestKm, toGpx, kmMessage, spokenDistance } from './stats.js?v=20261226a';
+import { makeCard, caption } from './share.js?v=20261226a';
+import { stampSvg, stampDate, globeSvg } from './stamps.js?v=20261226a';
+import * as cfg from './config.js?v=20261226a';
+import { ROUTE_ART } from './art.js?v=20261226a';
 
+const BUILD = '20261226a'; // número de versión: se cambia en cada entrega para evitar que el móvil use archivos antiguos
 const app = document.getElementById('app');
 const configured = !SUPABASE_URL.startsWith('PEGA');
 const sb = configured ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
@@ -377,7 +378,7 @@ async function runView() {
     sched.length = 0;
     interludes.filter(i => i.after === anchor).sort((x, y) => x.atM - y.atM).forEach(i => sched.push({ ...i, at: dist + i.atM }));
   };
-  const dg = () => { $('dg').textContent = audio.log.slice(-7).join('\n') + '\n' + audio.musicInfo(); };
+  const dg = () => { $('dg').textContent = `versión ${BUILD}\n` + audio.log.slice(-7).join('\n') + '\n' + audio.musicInfo(); };
   const nextName = () => progress.pois[progress.nextIndex]?.name || 'No quedan más puntos con audio';
   $('next').textContent = nextName();
   const ticker = setInterval(() => { $('t').textContent = mmss(elapsedMs() / 1000); dg(); }, 1000);
@@ -792,7 +793,8 @@ async function landingView() {
     <p>Dinos qué ciudad quieres ver aquí y la tendremos en cuenta.</p>
     <input id="sc" placeholder="Ciudad o lugar"><input id="se" type="email" placeholder="Tu email (opcional, para avisarte)">
     <button id="ss">Enviar sugerencia</button><p class="msg" id="sm"></p>
-    <p class="note">Corre con atención: respeta las normas de circulación y presta atención al entorno.</p>`;
+    <p class="note">Corre con atención: respeta las normas de circulación y presta atención al entorno.</p>
+    <p class="note" style="text-align:center">versión ${BUILD}</p>`;
   bindAuth();
   $('cta').onclick = () => $('cities').scrollIntoView({ behavior: 'smooth' });
   app.querySelectorAll('[data-city]').forEach(b => b.onclick = () => cityView(b.dataset.city));

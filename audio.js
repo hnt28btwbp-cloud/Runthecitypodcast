@@ -36,12 +36,13 @@ export class AudioEngine {
     }
     this.ctx.resume();
     this.el.src = SILENCE; this.el.play().then(() => this.el.pause()).catch(() => {});
-    if (musicUrl && !this.music) { // música de fondo (opcional): se prepara ahora y empieza 6 s después; si no existe el archivo, no suena
+    if (musicUrl && !this.music) { // música de fondo: arranca YA dentro del toque (en silencio) y entra con volumen a los 6 s
       this.music = new Audio(musicUrl); this.music.loop = true; this.music.preload = 'auto';
       this.musicGain = this.ctx.createGain(); this.musicGain.gain.value = 0;
       this.ctx.createMediaElementSource(this.music).connect(this.musicGain); this.musicGain.connect(this.ctx.destination);
-      this.music.play().then(() => { this.music.pause(); this.musicReady = true; setTimeout(() => this._startMusic(), 6000); })
-        .catch(() => { this.musicOn = false; this._log('música: no disponible'); });
+      this.music.onerror = () => this._log('música: error al cargar el archivo');
+      this.music.play().then(() => { this.musicOn = true; this._log('música: preparada'); setTimeout(() => { this.musicFade = true; this._log('música: entra'); }, 6000); })
+        .catch((e) => { this.musicOn = false; this._log('música: no arranca (' + (e && e.name) + ')'); });
       this.tick = setInterval(() => this._musicTick(), 300);
     }
     if ('speechSynthesis' in window) {
@@ -49,15 +50,16 @@ export class AudioEngine {
       else { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); }
     }
   }
-  _startMusic() {
-    if (!this.musicReady || this.hold || this.podPaused || !this.music) return;
-    this.music.play().then(() => { this.musicOn = true; this._log('música: suena'); }).catch(() => { this._log('música: bloqueada'); });
-  }
   isBusy() { return !!(this.hold || this.busy || this.q1.length || this.k || this.content || (!this.el.paused && !this.el.ended)); }
   _musicTick() { // la música baja cuando habla algo y sube cuando hay silencio
-    if (!this.musicOn || !this.ctx || this.hold) return;
-    const target = this.muted[4] ? 0 : this.isBusy() ? 0.08 : 0.3;
+    if (!this.musicOn || !this.ctx || this.hold || this.podPaused) return;
+    if (this.music.paused) this.music.play().catch(() => {}); // si el sistema la pausó, intenta retomarla
+    const target = !this.musicFade || this.muted[4] ? 0 : this.isBusy() ? 0.1 : 0.45;
     this.musicGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.4);
+  }
+  musicInfo() { // estado de la música para el panel de diagnóstico
+    if (!this.music) return 'música: sin archivo elegido';
+    return `música: ${this.music.paused ? 'en pausa' : 'sonando'} · volumen ${(this.musicGain?.gain.value ?? 0).toFixed(2)} · carga ${this.music.readyState}/4 · ${this.musicOn ? 'activa' : 'sin arrancar'}`;
   }
   setGain(v, secs = 0.3) {
     if (!this.gain) return;

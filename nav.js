@@ -1,5 +1,5 @@
 // Detecta giros en la traza (a partir del cambio de rumbo). Es una HEURÍSTICA: revisar en la calle.
-import { haversine } from './geofence.js';
+import { haversine } from './geofence.js?v=20261226a';
 const rad = (d) => (d * Math.PI) / 180;
 const bearing = (a, b) => {
   const y = Math.sin(rad(b.lng - a.lng)) * Math.cos(rad(b.lat));

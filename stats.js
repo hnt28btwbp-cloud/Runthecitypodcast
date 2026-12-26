@@ -1,5 +1,5 @@
 // Estadísticas de la carrera a partir de los puntos GPS grabados: [{lat, lng, t (ms)}]
-import { haversine } from './geofence.js';
+import { haversine } from './geofence.js?v=20261226a';
 
 export function cumulative(pts) {
   const cum = [0];
